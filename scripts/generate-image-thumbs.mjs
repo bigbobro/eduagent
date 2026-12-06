@@ -2,7 +2,7 @@
 // Output is gitignored; run by predev/prebuild/prestart (gracefully skipped if cwebp is unavailable) and
 // by desktop/scripts/stage.mjs (required). Idempotent and mtime-incremental.
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,11 +21,12 @@ function listPngs(dir) {
   });
 }
 
-function listWebps(dir) {
+function listOutputs(dir) {
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = join(dir, entry.name);
-    return entry.isDirectory() ? listWebps(full) : entry.name.endsWith('.webp') ? [full] : [];
+    if (entry.isDirectory()) return listOutputs(full);
+    return entry.name.endsWith('.webp') || entry.name.includes('.webp.tmp-') ? [full] : [];
   });
 }
 
@@ -62,12 +63,13 @@ export async function generateImageThumbs({
     const rel = relative(sourceDir, src).replace(/\.png$/, '.webp');
     const dest = join(outDir, rel);
     expected.add(dest);
-    if (existsSync(dest) && statSync(dest).mtimeMs >= statSync(src).mtimeMs) continue;
+    const destStat = existsSync(dest) ? statSync(dest) : null;
+    if (destStat && destStat.size > 0 && destStat.mtimeMs >= statSync(src).mtimeMs) continue;
     todo.push({ src, dest });
   }
 
-  // Remove stale thumbnails whose source PNG no longer exists.
-  for (const existing of listWebps(outDir)) {
+  // Remove stale thumbnails and any leftover temp files from an interrupted run.
+  for (const existing of listOutputs(outDir)) {
     if (!expected.has(existing)) rmSync(existing, { force: true });
   }
 
@@ -77,13 +79,20 @@ export async function generateImageThumbs({
     while (cursor < todo.length) {
       const item = todo[cursor++];
       mkdirSync(dirname(item.dest), { recursive: true });
-      await execFileAsync('cwebp', [
-        '-quiet',
-        '-q', String(quality),
-        '-resize', String(width), String(width),
-        item.src,
-        '-o', item.dest,
-      ]);
+      const tmp = `${item.dest}.tmp-${process.pid}`;
+      try {
+        await execFileAsync('cwebp', [
+          '-quiet',
+          '-q', String(quality),
+          '-resize', String(width), String(width),
+          item.src,
+          '-o', tmp,
+        ]);
+        renameSync(tmp, item.dest);
+      } catch (err) {
+        rmSync(tmp, { force: true });
+        throw err;
+      }
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, todo.length) }, () => worker()));
