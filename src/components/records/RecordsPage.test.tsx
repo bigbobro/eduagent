@@ -122,6 +122,25 @@ describe('RecordsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '去上课' }));
     expect(props.onStart).toHaveBeenCalled();
   });
+
+  it('asks to pick a child, or to add the first one, when none is selected', () => {
+    const learners = [
+      { id: 'a', name: '赞赞', avatar: null, createdAt: '' },
+      { id: 'b', name: '乐乐', avatar: null, createdAt: '' },
+    ];
+    const onPickLearner = vi.fn();
+    const onAddLearner = vi.fn();
+    const empty = { ...props, progress: null, stats: null, sessions: null, onPickLearner, onAddLearner };
+    const { rerender } = render(<RecordsPage {...empty} learnerChoices={learners} />);
+    expect(screen.getByRole('heading', { name: '先选一个孩子' })).toBeTruthy();
+    expect(screen.queryByText('暂时读不到学习记录')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '乐乐' }));
+    expect(onPickLearner).toHaveBeenCalledWith(learners[1]);
+    rerender(<RecordsPage {...empty} learnerChoices={[]} />);
+    expect(screen.getByRole('heading', { name: '还没有孩子档案' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '添加第一个孩子' }));
+    expect(onAddLearner).toHaveBeenCalled();
+  });
 });
 
 describe('heatCellSize', () => {

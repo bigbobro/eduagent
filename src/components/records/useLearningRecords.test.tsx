@@ -51,4 +51,20 @@ describe('record requests', () => {
     expect(result.current.data?.name).toBe('乙');
     expect(fetch).toHaveBeenCalledWith('/api/sessions?learnerId=b&limit=50');
   });
+
+  it('offers the children to pick from instead of failing when none is selected', async () => {
+    profiles.current = '';
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify(url.includes('/sessions') ? [] : {}))));
+    const { result } = renderHook(() => useLearningRecords({ includeStats: true }));
+    await waitFor(() => expect(result.current.learnerChoices).toEqual([{ id: 'a', name: '甲' }, { id: 'b', name: '乙' }]));
+    expect(result.current.error).toBe(false);
+    expect(result.current.data).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+    act(() => {
+      profiles.current = 'b';
+      window.dispatchEvent(new Event('eduagent:learner-change'));
+    });
+    await waitFor(() => expect(result.current.data?.learnerId).toBe('b'));
+    expect(result.current.learnerChoices).toBeNull();
+  });
 });
