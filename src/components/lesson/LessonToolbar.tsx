@@ -1,15 +1,12 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { ArrowLeft, UserRound } from 'lucide-react';
 import type { Course, PhaseName } from '@/types/course';
-import { loadLearners } from '@/lib/current-learner';
 import { Button } from '@/components/ui/Button';
 
-interface LessonToolbarProps { course: Course; learnerId: string; phase: PhaseName; cleared: number; quizIndex: number; onLeave: () => void }
-export function LessonToolbar({ course, learnerId, phase, cleared, quizIndex, onLeave }: LessonToolbarProps) {
-  const [name, setName] = useState('');
-  useEffect(() => { let active = true; void loadLearners().then(items => { if (active) setName(items.find(item => item.id === learnerId)?.name || ''); }).catch(() => {}); return () => { active = false; }; }, [learnerId]);
+interface LessonToolbarProps { course: Course; learnerName?: string; phase: PhaseName; cleared: number; quizIndex: number; onLeave: () => void }
+export function LessonToolbar({ course, learnerName: name = '', phase, cleared, quizIndex, onLeave }: LessonToolbarProps) {
   useEffect(() => { const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') onLeave(); }; window.addEventListener('keydown', escape); return () => window.removeEventListener('keydown', escape); }, [onLeave]);
   const total = phase === 'reinforcement' ? course.phases.reinforcement.quizzes.length : course.cards.filter(card => card.kind === 'word').length;
   const current = phase === 'reinforcement' ? quizIndex : Math.min(cleared, total - 1);

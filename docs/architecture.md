@@ -629,7 +629,7 @@ P0 临时 ShellSpike、shell-spike 路由与 native 材质开关已由正式 CSS
 
 G 设计令牌与原 CC 令牌共存；中文与界面标题使用系统字体，英文词汇使用已打包 Fredoka，旧字体文件留待 P6 清理。新组件使用 lucide-react 线性图标。UI primitives 包括 Button、Tag、ProgressBar、Banner、Skeleton、EmptyState、六状态 PushToTalkPill。全局限制拖选、图片拖动、回弹、网页右键菜单，输入和说明可复制；输入右键保留原生编辑菜单，键盘焦点紫色环，降低透明度时工具栏和玻璃面板使用不透明浅色底。
 
-孩子选择仍存 localStorage；同页切换通过 `eduagent:learner-change` 通知首页/记录/工具栏更新，档案写入成功通过 `eduagent:profiles-change` 更新工具栏。原生菜单支持 ⌘, 与 ⌘1/2/3、孩子切换、新建档案、日志目录、全屏和标准编辑/窗口操作。About 面板由 `app.setAboutPanelOptions` 设置名称/版本/介绍，macOS 图标来自 bundle。
+孩子选择仍存 localStorage；同页切换通过 `eduagent:learner-change` 通知首页/记录/工具栏更新，首页根据已读列表同步默认选择时不广播切换。并行的 renderer 档案读取共用一个进行中的 `GET /api/learners`，不缓存已完成的结果；档案写入后不再复用旧请求，设置页仍通过 `eduagent:profiles-change` 更新主壳工具栏。原生菜单支持 ⌘, 与 ⌘1/2/3、孩子切换、新建档案、日志目录、全屏和标准编辑/窗口操作。About 面板由 `app.setAboutPanelOptions` 设置名称/版本/介绍，macOS 图标来自 bundle。
 
 窗口 normal bounds 和全屏状态存 userData/window-state.json，200ms 合并 move/resize/fullscreen 写入，close 同步原子替换；启动验证数字、最小尺寸和显示器可见性，损坏或离屏回到默认居中。未改变 origin、权限申请、崩溃恢复和语音/agent/chat 契约。
 
@@ -642,7 +642,7 @@ G 设计令牌与原 CC 令牌共存；中文与界面标题使用系统字体�
 
 `IntroFrame` 为全宽麻吉水彩头像、当前老师字幕气泡和 6×2 图片墙；开始后的卡片点击沿用 `requestIntroCard` 和 introBusy 锁。逐词 `LessonMandalaV2` 与句子 `ReinforceFrame` 共用 `LessonCard`：左侧方图以容器高度和最小文字宽度计算尺寸，Fredoka 单词随容器缩放且长词降档（原型 6/8 字符档，另为现有长词组补 11/14 字符档），显示中文和多段 drillParts；逐词保留 awaiting 才能使用的老师重讲。选词用 2×2 图左字右卡，答对薄荷勾，答错轻微晃动。换卡旧图淡出、新图右侧滑入 250ms，reduced-motion 关闭位移。大卡保留 data-picture-card-size=hero 和 data-picture-card-state，供真实持按 smoke 定位。
 
-右栏 `SubtitleLog` 在逐词及巩固之间常驻，订阅现有 subtitle/subtitle-clear/asr-final，视图层最多累积 50 条。老师白底左对齐，孩子浅紫右对齐；孩子标签根据本课 learnerId 读取档案姓名，读取失败回退「你」；partial 替换同轮识别文本，asr-final 或 clear 结束识别中样式，不把字幕写入控制器或持久数据。开场直接订阅老师当前字幕，不显示右栏。
+右栏 `SubtitleLog` 在逐词及巩固之间常驻，订阅现有 subtitle/subtitle-clear/asr-final，视图层最多累积 50 条。老师白底左对齐，孩子浅紫右对齐；`LessonClient` 读取本课档案后将姓名传给工具栏和字幕栏，字幕无姓名时回退「你」；partial 替换同轮识别文本，asr-final 或 clear 结束识别中样式，不把字幕写入控制器或持久数据。开场直接订阅老师当前字幕，不显示右栏。
 
 `PushToTalkPill` 由 LessonStateName 映射六状态，idle/greeting 为 preparing、speaking/quiz-speaking 为 speaking，其余同名。只在 awaiting 开始，listening 保留释放语义；句子仍等待静态提示播完后启用，并沿用 routeToChat:false 与候选句。持按 Space 共用 useSpacebar，pointer capture 不因移出而结束，blur 清除按键锁并释放一次。可访问名称固定为「按住空格说话」，可见文案随状态变化。recorder 未暴露实时音量，声波采用固定动画，不改语音链路。
 

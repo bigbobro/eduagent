@@ -25,6 +25,7 @@ import { Button } from '@/components/ui/Button';
 interface PhasedLessonViewProps {
   course: Course;
   learnerId: string;
+  learnerName?: string;
   /** Home "从头复习": ask the server to ignore the breakpoint and start over. */
   fresh?: boolean;
   /** Called once startLesson succeeds, e.g. to drop the one-shot fresh flag from the URL. */
@@ -39,7 +40,7 @@ const CLASSROOM_MODES = [
   { id: 'realtime', label: 'Realtime 自然对话 · OpenAI' },
 ] as const;
 
-export function PhasedLessonView({ course, learnerId, fresh, onStarted }: PhasedLessonViewProps) {
+export function PhasedLessonView({ course, learnerId, learnerName, fresh, onStarted }: PhasedLessonViewProps) {
   const router = useRouter();
   const [mode, setMode] = useState<'legacy' | 'realtime'>('legacy');
   useEffect(() => { try { if (localStorage.getItem('eduagent.classroomMode') === 'realtime') setMode('realtime'); } catch {} }, []);
@@ -209,7 +210,7 @@ export function PhasedLessonView({ course, learnerId, fresh, onStarted }: Phased
 
   return (
     <main className="p2-app">
-      <LessonToolbar course={course} learnerId={learnerId} phase={phase} cleared={clearedWordCount} quizIndex={quizIndex} onLeave={handleLeave} />
+      <LessonToolbar course={course} learnerName={learnerName} phase={phase} cleared={clearedWordCount} quizIndex={quizIndex} onLeave={handleLeave} />
       {lessonError && (
         <div className="p2-error"><Banner action={llmFailureNeedsSettings(lessonError.code) ? <a href={mode === 'realtime' ? '/settings#realtime' : '/settings'} className="ui-button ui-button-glass ui-button-sm">去设置</a> : mode === 'realtime' && started ? lessonError.code === 'SESSION_EXPIRED' ? <Button size="sm" onClick={handleRestart}>重新进入课堂</Button> : <Button size="sm" onClick={() => { setLessonError(null); void v2Ref.current?.retryLastTurn?.(); }}>重试这一步</Button> : undefined}>{lessonError.message}</Banner></div>
       )}
@@ -273,7 +274,7 @@ export function PhasedLessonView({ course, learnerId, fresh, onStarted }: Phased
             onAllDone={() => v2Ref.current?.completeReinforcement()}
           />
         )}
-        {started && phase !== 'intro' && phase !== 'done' && !sittingEnded && v2 && <SubtitleLog controller={v2} learnerId={learnerId} />}
+        {started && phase !== 'intro' && phase !== 'done' && !sittingEnded && v2 && <SubtitleLog controller={v2} learnerName={learnerName} />}
         {sittingEnded && phase !== 'done' && (
           <div role="status" className={battleEnd ? 'p2-retry bt-end' : 'p2-retry'}>{battleEnd && <BattleSummary course={course} collectedCardIds={collectedCardIds} team={battleEnd?.team} escaped={battleEnd?.monster} />}<EmptyState title="今天先学到这里" action={<><Button onClick={handleRestart}>继续上课</Button> <Button variant="glass" onClick={handleLeave}>回到课程</Button></>}>进度已保存，下次继续</EmptyState></div>
         )}

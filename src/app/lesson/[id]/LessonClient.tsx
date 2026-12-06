@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter, usePathname, useSearchParams } from 'next/navigation';
-import { loadLearners, selectedLearner, saveCurrentLearnerId } from '@/lib/current-learner';
+import { loadLearners, selectedLearner, saveCurrentLearnerId, type LearnerProfile } from '@/lib/current-learner';
 import Link from 'next/link';
 import { getMicStatus, type MicStatus } from '@/lib/audio/microphone';
 import { Course } from '@/types/course';
@@ -18,7 +18,7 @@ export function LessonClient({ course, requestedLearnerId: requested }: LessonCl
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const fresh = searchParams.get('fresh') === '1';
-  const [learnerId, setLearnerId] = useState<string | null>(null);
+  const [learner, setLearner] = useState<LearnerProfile | null>(null);
   const [error, setError] = useState(false);
   const [status, setStatus] = useState<MicStatus | null>(null);
   useEffect(() => {
@@ -36,7 +36,7 @@ export function LessonClient({ course, requestedLearnerId: requested }: LessonCl
       const current = requested ? items.find((l) => l.id === requested) : selectedLearner(items);
       if (!current) { router.replace('/'); return; }
       saveCurrentLearnerId(current.id);
-      setLearnerId(current.id);
+      setLearner(current);
     }).catch(() => { if (active) setError(true); });
     return () => { active = false; };
   }, [requested, router, status]);
@@ -69,7 +69,7 @@ export function LessonClient({ course, requestedLearnerId: requested }: LessonCl
       </div>
     </main>
   );
-  if (!learnerId) return <p role="status">{error ? '暂时读不到孩子档案，请返回首页重试。' : '正在读取孩子档案…'}</p>;
-  return <PhasedLessonView course={course} learnerId={learnerId} fresh={fresh} onStarted={fresh ? clearFresh : undefined} />;
+  if (!learner) return <p role="status">{error ? '暂时读不到孩子档案，请返回首页重试。' : '正在读取孩子档案…'}</p>;
+  return <PhasedLessonView course={course} learnerId={learner.id} learnerName={learner.name} fresh={fresh} onStarted={fresh ? clearFresh : undefined} />;
 
 }

@@ -4,21 +4,38 @@ export interface LearnerProfile { id: string; name: string; avatar: string | nul
 export function readCurrentLearnerId(): string | null {
   try { return localStorage.getItem(CURRENT_LEARNER_KEY) || null; } catch { return null; }
 }
-export function saveCurrentLearnerId(id: string | null): void {
+export function saveCurrentLearnerId(id: string | null, { notify = true } = {}): void {
   if (readCurrentLearnerId() === id) return;
   try {
     if (id) localStorage.setItem(CURRENT_LEARNER_KEY, id);
     else localStorage.removeItem(CURRENT_LEARNER_KEY);
   } catch { /* The in-page selection still works when storage is unavailable. */ }
-  window.dispatchEvent(new Event('eduagent:learner-change'));
+  if (notify) window.dispatchEvent(new Event('eduagent:learner-change'));
 }
-export async function loadLearners(): Promise<LearnerProfile[]> {
+
+let pendingLearners: Promise<LearnerProfile[]> | undefined;
+
+async function fetchLearners(): Promise<LearnerProfile[]> {
   const res = await fetch('/api/learners');
   if (!res.ok) throw new Error('暂时读不到孩子档案');
   const data: unknown = await res.json();
   if (!Array.isArray(data)) throw new Error('孩子档案格式不正确');
   return data;
 }
+
+export function loadLearners(): Promise<LearnerProfile[]> {
+  if (pendingLearners) return pendingLearners;
+  const request = fetchLearners().finally(() => {
+    if (pendingLearners === request) pendingLearners = undefined;
+  });
+  pendingLearners = request;
+  return request;
+}
+
+export function invalidateLearnerLoad(): void {
+  pendingLearners = undefined;
+}
+
 export function selectedLearner(learners: LearnerProfile[]): LearnerProfile | undefined {
   return learners.length === 1 ? learners[0] : learners.find((l) => l.id === readCurrentLearnerId());
 }

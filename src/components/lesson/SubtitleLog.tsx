@@ -3,19 +3,12 @@
 import { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import maji from '../../../desktop/build-resources/icon-source.png';
-import { loadLearners } from '@/lib/current-learner';
 import type { Classroom, ClassroomEvents } from '@/lib/voice/classroom';
 
 type Message = ClassroomEvents['subtitle'] & { live: boolean };
 
-export function SubtitleLog({ controller, learnerId }: { controller: Classroom; learnerId?: string }) {
-  const [name, setName] = useState('你');
-  useEffect(() => {
-    let active = true;
-    setName('你');
-    if (learnerId) void loadLearners().then(items => { if (active) setName(items.find(item => item.id === learnerId)?.name || '你'); }).catch(() => {});
-    return () => { active = false; };
-  }, [learnerId]);
+export function SubtitleLog({ controller, learnerName }: { controller: Classroom; learnerName?: string }) {
+  const name = learnerName || '你';
   const [messages, setMessages] = useState<Message[]>([]);
   const pending = useRef(false);
   const bottom = useRef<HTMLDivElement>(null);
