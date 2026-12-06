@@ -6,6 +6,7 @@ import { X } from 'lucide-react';
 import { splitCourseTitle } from '@/lib/course-title';
 import type { CourseProgress } from '@/types/progress';
 import { HomeWordCard } from '@/components/home/HomeWordCard';
+import { SHEET_GRID_IMAGE_SIZES } from '@/lib/image-thumb';
 
 interface CourseWordsSheetProps {
   course: CourseProgress;
@@ -85,6 +86,7 @@ export function CourseWordsSheet({ course, returnFocus, onClose }: CourseWordsSh
               english={word.word}
               chinese={word.zh}
               imageUrl={word.imageUrl}
+              sizes={SHEET_GRID_IMAGE_SIZES}
               stars={word.masteryStars}
               attempts={word.attempts}
             />

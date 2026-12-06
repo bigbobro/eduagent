@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import Image from 'next/image';
 import maji from '../../../desktop/build-resources/icon-source.png';
 import { splitCourseTitle } from '@/lib/course-title';
+import type { LearnerProfile } from '@/lib/current-learner';
 import type { CourseProgress, ProgressSnapshot, SessionSummary, StatsSnapshot } from '@/types/progress';
 import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -19,8 +20,12 @@ interface RecordsPageProps {
   stats: StatsSnapshot | null;
   sessions: SessionSummary[] | null;
   error?: boolean;
+  /** Set when no child is selected: the children to pick from. */
+  learnerChoices?: LearnerProfile[] | null;
   onRetry: () => void;
   onStart: () => void;
+  onPickLearner?: (learner: LearnerProfile) => void;
+  onAddLearner?: () => void;
 }
 
 function latestActivity(course: CourseProgress, recent: Map<string, number>) {
@@ -34,7 +39,9 @@ function sessionWhen(startTime: string) {
   return `${date.getMonth() + 1}/${date.getDate()} ${clock}`;
 }
 
-export function RecordsPage({ name, progress, stats, sessions, error, onRetry, onStart }: RecordsPageProps) {
+export function RecordsPage({
+  name, progress, stats, sessions, error, learnerChoices, onRetry, onStart, onPickLearner, onAddLearner,
+}: RecordsPageProps) {
   const [opened, setOpened] = useState<CourseProgress | null>(null);
   const openerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -42,6 +49,36 @@ export function RecordsPage({ name, progress, stats, sessions, error, onRetry, o
     return (
       <div className="records-state">
         <EmptyState title="暂时读不到学习记录" action={<Button onClick={onRetry}>重试</Button>} />
+      </div>
+    );
+  }
+  if (learnerChoices) {
+    const illustration = <Image src={maji} alt="麻吉" width={132} height={132} />;
+    return (
+      <div className="records-state">
+        {learnerChoices.length ? (
+          <EmptyState
+            title="先选一个孩子"
+            illustration={illustration}
+            action={(
+              <div className="records-choices">
+                {learnerChoices.map(learner => (
+                  <Button key={learner.id} variant="glass" onClick={() => onPickLearner?.(learner)}>{learner.name}</Button>
+                ))}
+              </div>
+            )}
+          >
+            选好后,这里会显示 TA 的学习记录
+          </EmptyState>
+        ) : (
+          <EmptyState
+            title="还没有孩子档案"
+            illustration={illustration}
+            action={<Button onClick={onAddLearner}>添加第一个孩子</Button>}
+          >
+            建好档案后,每节课都会记在这里
+          </EmptyState>
+        )}
       </div>
     );
   }

@@ -14,6 +14,7 @@ import { RealtimeClassroom } from '@/lib/voice/realtime-classroom';
 import { LegacyClassroom } from '@/lib/voice/legacy-classroom';
 import { DoneLesson } from './DoneLesson';
 import { IntroFrame } from './IntroFrame';
+import { SpeakerModeContext } from './ConversationDock';
 import { LessonMandalaV2 } from './LessonMandalaV2';
 import { ReinforcementFlow } from './ReinforcementFlow';
 import { LessonToolbar } from './LessonToolbar';
@@ -42,6 +43,11 @@ const CLASSROOM_MODES = [
 export function PhasedLessonView({ course, learnerId, fresh, onStarted }: PhasedLessonViewProps) {
   const router = useRouter();
   const [mode, setMode] = useState<'legacy' | 'realtime'>('legacy');
+  const modeRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const selectMode = (next: (typeof CLASSROOM_MODES)[number]['id']) => {
+    setMode(next);
+    try { localStorage.setItem('eduagent.classroomMode', next); } catch {}
+  };
   useEffect(() => { try { if (localStorage.getItem('eduagent.classroomMode') === 'realtime') setMode('realtime'); } catch {} }, []);
   const v2Ref = useRef<Classroom | null>(null);
   const [introSubtitle, setIntroSubtitle] = useState('');
@@ -50,6 +56,7 @@ export function PhasedLessonView({ course, learnerId, fresh, onStarted }: Phased
   const [transitionRetry, setTransitionRetry] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [started, setStarted] = useState(false);
+  const [speakerMode, setSpeakerMode] = useState(false);
   const [introBusy, setIntroBusy] = useState(false);
   const [introActiveCardId, setIntroActiveCardId] = useState<string | null>(null);
   const [clearedWordCount, setClearedWordCount] = useState(0);
@@ -165,10 +172,12 @@ export function PhasedLessonView({ course, learnerId, fresh, onStarted }: Phased
     if (errorTimerRef.current) clearTimeout(errorTimerRef.current);
     setStarted(true);
     const phased = v2Ref.current;
+    const speaker = mode === 'realtime' && isSpeakerModeOn();
+    setSpeakerMode(speaker);
     const game = mode === 'realtime' && isWordBattleOn();
     setBattle(game); setFighting(false); setCollectedCardIds([]); setSubtitlesOpen(false); setBattleEnd(null); battleNow.current = null;
     const base = game ? { ...(fresh ? { fresh: true } : {}), game: true } : fresh ? { fresh: true } : undefined;
-    const startedOk = await phased?.startLesson(learnerId, mode === 'realtime' ? { ...base, speaker: isSpeakerModeOn() } : base);
+    const startedOk = await phased?.startLesson(learnerId, mode === 'realtime' ? { ...base, speaker } : base);
     if (v2Ref.current !== phased) return;
     if (startedOk === false) {
       setStarted(false);
@@ -218,11 +227,29 @@ export function PhasedLessonView({ course, learnerId, fresh, onStarted }: Phased
         {!started ? <>
           <span id="p2-mode-label">课堂模式</span>
           <div className="shell-segments" role="radiogroup" aria-labelledby="p2-mode-label">
-            {CLASSROOM_MODES.map(({ id, label }) => <button key={id} type="button" role="radio" aria-checked={mode === id} onClick={() => {
-              setMode(id); try { localStorage.setItem('eduagent.classroomMode', id); } catch {}
-            }}>{label}</button>)}
+            {CLASSROOM_MODES.map(({ id, label }, index) => (
+              <button
+                key={id}
+                ref={(el) => { modeRadioRefs.current[index] = el; }}
+                type="button"
+                role="radio"
+                aria-checked={mode === id}
+                tabIndex={mode === id ? 0 : -1}
+                onClick={() => selectMode(id)}
+                onKeyDown={(event) => {
+                  const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1
+                    : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1
+                    : 0;
+                  if (!step) return;
+                  event.preventDefault();
+                  const nextIndex = (index + step + CLASSROOM_MODES.length) % CLASSROOM_MODES.length;
+                  selectMode(CLASSROOM_MODES[nextIndex].id);
+                  modeRadioRefs.current[nextIndex]?.focus();
+                }}
+              >{label}</button>
+            ))}
           </div>
-        </> : <span>{mode === 'realtime' ? 'Realtime 自然对话课堂 · OpenAI（直接说话，可随时插话）' : '原有课堂 · 豆包语音'}</span>}
+        </> : <span>{mode === 'realtime' ? `Realtime 自然对话课堂 · OpenAI（${speakerMode ? '等老师说完再说' : '直接说话，可随时插话'}）` : '原有课堂 · 豆包语音'}</span>}
         {battleScene && <button type="button" className="p2-subs-toggle" aria-pressed={subtitlesOpen} onClick={() => setSubtitlesOpen((open) => !open)}>{subtitlesOpen ? '收起字幕' : '字幕'}</button>}
       </div>
       <div className={`p2-content ${started && phase !== 'intro' && phase !== 'done' ? 'p2-lesson' : ''} ${battleScene && !subtitlesOpen ? 'p2-subs-closed' : ''}`}>
@@ -253,26 +280,28 @@ export function PhasedLessonView({ course, learnerId, fresh, onStarted }: Phased
             subtitle={introSubtitle}
           />
         )}
-        {started && !transitionRetry && !sittingEnded && phase === 'interactive' && v2 && (
-          <LessonMandalaV2
-            course={course}
-            controller={v2}
-            initialCardId={resumeCardId || undefined}
-            initialClearedCardIds={resumeClearedCardIds}
-            battle={battle && fighting}
-            initialCollectedCardIds={collectedCardIds}
-            onBattleChange={onBattleChange}
-          />
-        )}
-        {started && !transitionRetry && !sittingEnded && phase === 'reinforcement' && v2 && (
-          <ReinforcementFlow
-            course={course}
-            controller={v2}
-            passedQuizIds={resumePassedQuizIds}
-            onQuizChange={setQuizIndex}
-            onAllDone={() => v2Ref.current?.completeReinforcement()}
-          />
-        )}
+        <SpeakerModeContext.Provider value={speakerMode}>
+          {started && !transitionRetry && !sittingEnded && phase === 'interactive' && v2 && (
+            <LessonMandalaV2
+              course={course}
+              controller={v2}
+              initialCardId={resumeCardId || undefined}
+              initialClearedCardIds={resumeClearedCardIds}
+              battle={battle && fighting}
+              initialCollectedCardIds={collectedCardIds}
+              onBattleChange={onBattleChange}
+            />
+          )}
+          {started && !transitionRetry && !sittingEnded && phase === 'reinforcement' && v2 && (
+            <ReinforcementFlow
+              course={course}
+              controller={v2}
+              passedQuizIds={resumePassedQuizIds}
+              onQuizChange={setQuizIndex}
+              onAllDone={() => v2Ref.current?.completeReinforcement()}
+            />
+          )}
+        </SpeakerModeContext.Provider>
         {started && phase !== 'intro' && phase !== 'done' && !sittingEnded && v2 && <SubtitleLog controller={v2} learnerId={learnerId} />}
         {sittingEnded && phase !== 'done' && (
           <div role="status" className={battleEnd ? 'p2-retry bt-end' : 'p2-retry'}>{battleEnd && <BattleSummary course={course} collectedCardIds={collectedCardIds} team={battleEnd?.team} escaped={battleEnd?.monster} />}<EmptyState title="今天先学到这里" action={<><Button onClick={handleRestart}>继续上课</Button> <Button variant="glass" onClick={handleLeave}>回到课程</Button></>}>进度已保存，下次继续</EmptyState></div>

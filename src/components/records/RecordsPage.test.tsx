@@ -85,6 +85,10 @@ describe('RecordsPage', () => {
     expect(screen.getByText('已会 2 个 · 还剩 2 个')).toBeTruthy();
     expect(screen.getAllByLabelText('已掌握')).toHaveLength(2);
     expect(screen.getByLabelText('动物 Animals逐词掌握')).toBeTruthy();
+    const sheetThumb = screen.getByLabelText('动物 Animals逐词掌握').querySelector('img');
+    expect(sheetThumb?.getAttribute('src')).toBe('/images-thumb/animals/cat.webp');
+    expect(sheetThumb?.getAttribute('srcset')).toBe('/images-thumb/animals/cat.webp 256w, /images/animals/cat.png 512w');
+    expect(sheetThumb?.getAttribute('sizes')).toContain('123px');
     expect(document.activeElement).toBe(screen.getByRole('button', { name: '关闭' }));
     expect(document.body.classList.contains('records-sheet-open')).toBe(true);
 
@@ -129,6 +133,25 @@ describe('RecordsPage', () => {
     expect(screen.getByText('上完第一节课,这里就会有记录')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '去上课' }));
     expect(props.onStart).toHaveBeenCalled();
+  });
+
+  it('asks to pick a child, or to add the first one, when none is selected', () => {
+    const learners = [
+      { id: 'a', name: '赞赞', avatar: null, createdAt: '' },
+      { id: 'b', name: '乐乐', avatar: null, createdAt: '' },
+    ];
+    const onPickLearner = vi.fn();
+    const onAddLearner = vi.fn();
+    const empty = { ...props, progress: null, stats: null, sessions: null, onPickLearner, onAddLearner };
+    const { rerender } = render(<RecordsPage {...empty} learnerChoices={learners} />);
+    expect(screen.getByRole('heading', { name: '先选一个孩子' })).toBeTruthy();
+    expect(screen.queryByText('暂时读不到学习记录')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '乐乐' }));
+    expect(onPickLearner).toHaveBeenCalledWith(learners[1]);
+    rerender(<RecordsPage {...empty} learnerChoices={[]} />);
+    expect(screen.getByRole('heading', { name: '还没有孩子档案' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '添加第一个孩子' }));
+    expect(onAddLearner).toHaveBeenCalled();
   });
 });
 
