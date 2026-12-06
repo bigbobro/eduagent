@@ -77,6 +77,10 @@ describe('RecordsPage', () => {
     expect(screen.getByText('已会 2 个 · 还剩 2 个')).toBeTruthy();
     expect(screen.getAllByLabelText('已掌握')).toHaveLength(2);
     expect(screen.getByLabelText('动物 Animals逐词掌握')).toBeTruthy();
+    const sheetThumb = screen.getByLabelText('动物 Animals逐词掌握').querySelector('img');
+    expect(sheetThumb?.getAttribute('src')).toBe('/images-thumb/animals/cat.webp');
+    expect(sheetThumb?.getAttribute('srcset')).toBe('/images-thumb/animals/cat.webp 256w, /images/animals/cat.png 512w');
+    expect(sheetThumb?.getAttribute('sizes')).toContain('123px');
     expect(document.activeElement).toBe(screen.getByRole('button', { name: '关闭' }));
     expect(document.body.classList.contains('records-sheet-open')).toBe(true);
 

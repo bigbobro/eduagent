@@ -25,6 +25,10 @@ describe('CourseHome', () => {
     expect(screen.getByText(/已会 2 个 · 还剩 10 个/)).toBeTruthy();
     expect(screen.getAllByLabelText('已掌握')).toHaveLength(2);
     expect(within(screen.getByLabelText('本课单词')).queryByRole('button')).toBeNull();
+    const thumb = screen.getByLabelText('本课单词').querySelector('img');
+    expect(thumb?.getAttribute('src')).toMatch(/^\/images-thumb\/food\/.+\.webp$/);
+    expect(thumb?.getAttribute('srcset')).toMatch(/^\/images-thumb\/food\/.+\.webp 256w, \/images\/food\/.+\.png 512w$/);
+    expect(thumb?.getAttribute('sizes')).toContain('100vw');
     fireEvent.click(screen.getByRole('button', { name: '继续上课' }));
     expect(props.onCourseStart).toHaveBeenCalledWith('food');
   });
