@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { loadLearners, selectedLearner } from '@/lib/current-learner';
+import { loadLearners, selectedLearner, type LearnerProfile } from '@/lib/current-learner';
 import type { ProgressSnapshot, SessionSummary, StatsSnapshot } from '@/types/progress';
 
 interface LearningRecords {
@@ -21,6 +21,7 @@ async function fetchRecord<T>(endpoint: 'progress' | 'stats' | 'sessions', learn
 export function useLearningRecords({ learnerId, includeStats = false }: { learnerId?: string; includeStats?: boolean } = {}) {
   const [data, setData] = useState<LearningRecords | null>(null);
   const [error, setError] = useState(false);
+  const [learnerChoices, setLearnerChoices] = useState<LearnerProfile[] | null>(null);
   const [retry, setRetry] = useState(0);
 
   useEffect(() => {
@@ -30,11 +31,15 @@ export function useLearningRecords({ learnerId, includeStats = false }: { learne
       const own = ++request;
       setData(null);
       setError(false);
+      setLearnerChoices(null);
       try {
         const learners = await loadLearners();
         const learner = learnerId ? learners.find(item => item.id === learnerId) : selectedLearner(learners);
         const id = learnerId ?? learner?.id;
-        if (!id) throw new Error('请选择孩子');
+        if (!id) {
+          if (active && own === request) setLearnerChoices(learners);
+          return;
+        }
         const [progress, sessions, stats] = await Promise.all([
           fetchRecord<ProgressSnapshot>('progress', id),
           fetchRecord<SessionSummary[]>('sessions', id),
@@ -63,5 +68,5 @@ export function useLearningRecords({ learnerId, includeStats = false }: { learne
     };
   }, [learnerId, includeStats, retry]);
 
-  return { data, error, reload: () => setRetry(count => count + 1) };
+  return { data, error, learnerChoices, reload: () => setRetry(count => count + 1) };
 }

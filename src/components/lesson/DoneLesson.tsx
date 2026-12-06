@@ -20,11 +20,11 @@ export function DoneLesson({
   extra?: React.ReactNode;
 }) {
   const router = useRouter();
-  const { data, error, reload } = useLearningRecords({ learnerId });
+  const { data, error, learnerChoices, reload } = useLearningRecords({ learnerId });
   const course = data?.progress.courses.find(item => item.courseId === courseId);
   const url = (id: string) => `/lesson/${id}?learnerId=${encodeURIComponent(data?.learnerId ?? '')}`;
 
-  if (error || (data && !course)) {
+  if (error || learnerChoices || (data && !course)) {
     return <EmptyState title="暂时读不到课堂记录" action={<Button onClick={reload}>重试</Button>} />;
   }
   if (!data || !course) return <Skeleton label="正在读取课堂记录" className="h-full w-full" />;
