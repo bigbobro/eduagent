@@ -51,7 +51,7 @@ export function DoneCelebrateFrame({ course, session, next, onHome, onAgain, onN
       </section>
       <aside className="done-right">
         <section className="done-kpi">
-          <span>今天学会</span>
+          <span>本课已掌握</span>
           <div>{learned}<small>个词</small></div>
           <ProgressBar value={learned / course.totalWords * 100} label="本课学会单词" />
         </section>
