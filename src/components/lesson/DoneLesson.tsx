@@ -28,6 +28,9 @@ export function DoneLesson({
     return <EmptyState title="暂时读不到课堂记录" action={<Button onClick={reload}>重试</Button>} />;
   }
   if (!data || !course) return <Skeleton label="正在读取课堂记录" className="h-full w-full" />;
+  if (course.timesStarted === 0) {
+    return <EmptyState title="这门课还没开始" action={<Button onClick={() => router.push(url(courseId))}>开始上课</Button>} />;
+  }
 
   const next = suggestedCourse(data.progress.courses, courseId);
   return (

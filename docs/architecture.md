@@ -545,7 +545,7 @@ Smoke session 可以验证状态机和报告管线,但不能替代真实课样�
 | `src/components/lesson/useStaticPromptSpeech.ts` | 强化 quiz 静态 TTS 播放与解锁 gate |
 | `src/components/lesson/battle/{battle-state,BattleStage,BattleSummary,monsters,sfx}` / `src/lib/word-battle-pref.ts` | 单词大战(Realtime 学词阶段的战斗场景),见下文「单词大战」 |
 | `src/components/records/{RecordsPage,CourseWordsSheet,Heatmap,useLearningRecords,WordMastery}.tsx` | 当前孩子学习记录、居中课程单词墙浮层、正方形热力图、并行读取与请求隔离；下课页逐词表仍用 WordMastery |
-| `src/components/lesson/DoneLesson.tsx` | 课堂内和独立下课路由共用的数据加载与导航 |
+| `src/components/lesson/DoneLesson.tsx` | 课堂内和独立下课路由共用的数据加载与导航；当前孩子在本课程没有开课记录（`timesStarted === 0`）时，只提示开始上课，不显示庆祝 |
 | `src/app/not-found.tsx` | 未知地址:麻吉、`EmptyState`、「找不到这个页面」、「回到课程」 |
 | `src/lib/progress.ts` / `stats.ts` | 纯聚合(SQL 全部下沉到 `db/queries.ts`,这里只对返回行做 JS 整形) |
 | `src/app/api/{progress,sessions,stats}/route.ts` | 三个只读聚合 API;请求开始先 `ensureDatabaseInitialized()` 支持 fresh DB |
