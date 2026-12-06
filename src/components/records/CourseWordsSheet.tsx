@@ -3,14 +3,9 @@
 import { useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { splitCourseTitle } from '@/lib/course-title';
 import type { CourseProgress } from '@/types/progress';
 import { HomeWordCard } from '@/components/home/HomeWordCard';
-
-function titleParts(title: string) {
-  const split = title.search(/[A-Za-z]/);
-  if (split < 0) return { zh: title, en: '' };
-  return { zh: title.slice(0, split).trim(), en: title.slice(split).trim() };
-}
 
 interface CourseWordsSheetProps {
   course: CourseProgress;
@@ -26,7 +21,7 @@ export function CourseWordsSheet({ course, returnFocus, onClose }: CourseWordsSh
   onCloseRef.current = onClose;
   const learned = course.words.filter(word => word.masteryStars >= 2).length;
   const remaining = course.words.length - learned;
-  const name = titleParts(course.courseTitle);
+  const name = splitCourseTitle(course.courseTitle);
 
   useEffect(() => {
     const returnTo = returnFocusRef.current;

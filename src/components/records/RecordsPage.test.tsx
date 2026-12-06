@@ -67,6 +67,14 @@ describe('RecordsPage', () => {
     expect(document.querySelector('.records-wall')).toBeNull();
   });
 
+  it.each([
+    ['动物Animals', '动物'],
+    ['Farm Animals', 'Farm Animals'],
+  ])('shows the short title for %s without dropping English-only words', (courseTitle, shortTitle) => {
+    render(<RecordsPage {...props} progress={{ ...props.progress, courses: [{ ...course, courseTitle }] }} />);
+    expect(screen.getByText(shortTitle)).toBeTruthy();
+  });
+
   it('opens the course sheet from a click, Escape and the close button, and restores focus', () => {
     render(<RecordsPage {...props} />);
     const row = courseRow();

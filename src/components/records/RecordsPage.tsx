@@ -3,6 +3,7 @@
 import { useRef, useState } from 'react';
 import Image from 'next/image';
 import maji from '../../../desktop/build-resources/icon-source.png';
+import { splitCourseTitle } from '@/lib/course-title';
 import type { CourseProgress, ProgressSnapshot, SessionSummary, StatsSnapshot } from '@/types/progress';
 import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -105,6 +106,7 @@ export function RecordsPage({ name, progress, stats, sessions, error, onRetry, o
           {courses.map(course => {
             const learned = course.words.filter(word => word.masteryStars >= 2).length;
             const open = opened?.courseId === course.courseId;
+            const title = splitCourseTitle(course.courseTitle);
             return (
               <div key={course.courseId} className="records-course">
                 <button
@@ -119,7 +121,7 @@ export function RecordsPage({ name, progress, stats, sessions, error, onRetry, o
                     openCourse(course, event.currentTarget);
                   }}
                 >
-                  <span>{course.courseTitle.split(/\s+[A-Za-z]/)[0]}</span>
+                  <span>{title.zh || title.en}</span>
                   <ProgressBar value={learned / course.totalWords * 100} label={`${course.courseTitle}掌握情况`} />
                   <span>{learned}/{course.totalWords}</span>
                 </button>
