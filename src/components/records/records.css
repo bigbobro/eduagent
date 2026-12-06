@@ -250,6 +250,14 @@
   place-items: center;
 }
 
+.records-choices {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  max-width: 520px;
+}
+
 .records-mask {
   position: fixed;
   inset: 0;

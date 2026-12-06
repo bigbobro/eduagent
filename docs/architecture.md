@@ -545,7 +545,7 @@ Smoke session 可以验证状态机和报告管线,但不能替代真实课样�
 | `src/components/lesson/useStaticPromptSpeech.ts` | 强化 quiz 静态 TTS 播放与解锁 gate |
 | `src/components/lesson/battle/{battle-state,BattleStage,BattleSummary,monsters,sfx}` / `src/lib/word-battle-pref.ts` | 单词大战(Realtime 学词阶段的战斗场景),见下文「单词大战」 |
 | `src/components/records/{RecordsPage,CourseWordsSheet,Heatmap,useLearningRecords,WordMastery}.tsx` | 当前孩子学习记录、居中课程单词墙浮层、正方形热力图、并行读取与请求隔离；下课页逐词表仍用 WordMastery |
-| `src/components/lesson/DoneLesson.tsx` | 课堂内和独立下课路由共用的数据加载与导航 |
+| `src/components/lesson/DoneLesson.tsx` | 课堂内和独立下课路由共用的数据加载与导航；当前孩子在本课程没有开课记录（`timesStarted === 0`）时，只提示开始上课，不显示庆祝 |
 | `src/app/not-found.tsx` | 未知地址:麻吉、`EmptyState`、「找不到这个页面」、「回到课程」 |
 | `src/lib/progress.ts` / `stats.ts` | 纯聚合(SQL 全部下沉到 `db/queries.ts`,这里只对返回行做 JS 整形) |
 | `src/app/api/{progress,sessions,stats}/route.ts` | 三个只读聚合 API;请求开始先 `ensureDatabaseInitialized()` 支持 fresh DB |
@@ -583,7 +583,7 @@ Smoke session 可以验证状态机和报告管线,但不能替代真实课样�
 
 ### 本地孩子档案(2026-10-24)
 
-档案只区分学习进度，无登录或角色。首页无档案时引导去设置页新建，单个档案自动选中，多个可切换；当前 id 存 localStorage，读写失败回到选择流程。设置页以独立 `LearnersSection` 管理新建、改名、删除；删除必须输入孩子名字二次确认。学习记录页直接打开，只显示当前孩子统计，不再承担设置功能。
+档案只区分学习进度，无登录或角色。首页无档案时引导去设置页新建，单个档案自动选中，多个可切换；当前 id 存 localStorage，读写失败回到选择流程。设置页以独立 `LearnersSection` 管理新建、改名、删除；删除必须输入孩子名字二次确认。学习记录页直接打开，只显示当前孩子统计，不再承担设置功能；未选中孩子时就地列出档案供选择，没有档案时引导去设置页新建。
 
 `/api/learners` 提供 GET 列表、POST `{name}`、PATCH `{id,name}`、DELETE `{id}`；写请求复用设置接口的回环 Origin 校验。删除在单事务内先删 interaction / word performance，再删断点、课次和档案；被删孩子的在途会话不能再提交。
 
@@ -662,7 +662,7 @@ G 设计令牌与原 CC 令牌共存；中文与界面标题使用系统字体�
 
 `buildStatsSnapshot` / `/api/stats` 返回 `lastDays: { date, minutes }[]`，始终 91 条且按日期升序补零；`last7Days` 等于 `lastDays` 最后七条。课次按 `startTime` 的本地日期归属，每天先累加课次时长，再四舍五入为分钟。累计总时长包含窗口外课次，独立累加后四舍五入。
 
-下课页不再自动跳转；两列六行逐词表按持久 masteryStars 呈现（3 很好、2 好、1 再练练、0 没练到）。标题与今天学会数量使用 >=2 星，与首页一致；时长取 `/api/sessions?limit=50` 中本课最近课次，无课次时不造时长。建议下一课排除当前课与已学会全部词的课，优先有断点，其次未上过的新课；带最多四张未掌握词图。课堂内继续使用原 handleRestart，独立路由进入本课；现有控制器自动恢复有效断点，不新增强制清除断点行为。独立路由使用主工具栏替代旧 52px 留位，课堂内保留课堂工具栏。数据加载失败显示重试，孩子切换与重试忽略过期请求，不把失败当零值。
+下课页不再自动跳转；两列六行逐词表按持久 masteryStars 呈现（3 很好、2 好、1 再练练、0 没练到）。标题与「本课已掌握」统计本课累计记录中达到 >=2 星的词，与首页一致；时长取 `/api/sessions?limit=50` 中本课最近课次，无课次时不造时长。建议下一课排除当前课与已学会全部词的课，优先有断点，其次未上过的新课；带最多四张未掌握词图。课堂内继续使用原 handleRestart，独立路由进入本课；现有控制器自动恢复有效断点，不新增强制清除断点行为。独立路由使用主工具栏替代旧 52px 留位，课堂内保留课堂工具栏。数据加载失败显示重试，孩子切换与重试忽略过期请求，不把失败当零值。
 
 ### P5 设置与首次引导（2026-10-25）
 
@@ -736,9 +736,9 @@ speech/actions 是未提交预览，`progress_snapshot`/`done` 与 quiz `{ok:tru
 
 **开发与打包**:`pnpm app:dev` 启动本机 `pnpm dev`(优先 3000,占用则改空闲端口),Electron 通过 `EDUAGENT_DEV_URL` 指向该 dev server,不依赖 staged server 或安装包。启动脚本负责清理其 dev 进程组,普通 `pnpm dev` 行为不变。`pnpm app:release`(兼容入口 `pnpm app:pack`)经 `desktop/scripts/release.mjs` 完成 stage → electron-builder dir → 专用钥匙串自签名与 codesign 校验 → dmg。版本从根 `package.json` 注入打包 metadata,文件名为 `EduAgent-<version>-<arch>.dmg`;保留 `EnableNodeCliInspectArguments` fuse 以支持 Playwright。证书步骤见 [mac-signing.md](mac-signing.md)。`pnpm app:e2e` 在临时 userData + VOICE_MOCK 或本地 fake server 下执行;只有 `EDUAGENT_TEST=1` 时 `EDUAGENT_TEST_MIC_STATUS=granted|denied|not-determined` 才覆盖 native 状态,未询问时点允许会在该测试进程内变为 granted。截图默认写到 `desktop/dist/evidence`,设 `EDUAGENT_E2E_EVIDENCE_DIR=<目录>` 可改写到别处(只验证现有构建、不改动 `desktop/dist` 时用)。
 
-**App 图片 staging(2026-10-24 Phase 4)**:`stage.mjs` 在构建前确认本机 `cwebp` 可执行,仅把 `public/images/**/*.png` 转成 q82 WebP 放入 `desktop/build/server/public/images-webp/`,不复制这批 PNG 到 staging,不改仓库原图、课程数据或组件。`next.config.mjs` 仅在 `EDUAGENT_STANDALONE=1` 时开启 standalone 和 rewrite:`/images/:path*.png` → `/images-webp/:path*.webp`;普通 dev/build 没有 rewrite。App 的生产配置从 required-server-files 注入,路由从构建 manifest 读取。`SKIP_NEXT_BUILD=1` 只可复用已有 App 构建,stage 会检查 rewrite 存在,防止误用普通 Web 构建。转换统计保存在 `desktop/build/webp-metrics.json`。standalone 复制排除 `.env*`,发布物不带开发配置、用户数据库或签名文件。
+**App 图片 staging(2026-10-24 Phase 4)**:`stage.mjs` 在构建前确认本机 `cwebp` 可执行,把 `public/images/**/*.png` 转成 q82 WebP 放入 `desktop/build/server/public/images-webp/`(原生 512px,供课堂内全尺寸展示),并同步经 `scripts/generate-image-thumbs.mjs` 生成 256px q82 缩略图放入 `desktop/build/server/public/images-thumb/`(供首页 `CourseHome` 与记录弹窗 `CourseWordsSheet` 共用的 `HomeWordCard` 经 `srcSet` 256w/512w 按 DPR 与卡片宽度选用),不复制这批 PNG 到 staging,不改仓库原图或课程数据。开发/普通 Web 构建下 `predev`/`prebuild`/`prestart` 也会在检测到 `cwebp` 时增量生成 `public/images-thumb/`(git 忽略);缺省 `cwebp` 时跳过生成,由 `next.config.mjs` 的 `fallback` rewrite 透明回退到原图。`next.config.mjs` 仅在 `EDUAGENT_STANDALONE=1` 时开启 standalone 和 `afterFiles` rewrite:`/images/:path*.png` → `/images-webp/:path*.webp`,始终保持 `images: { unoptimized: true }` 不启用运行时图片缓存。App 的生产配置从 required-server-files 注入,路由从构建 manifest 读取。`SKIP_NEXT_BUILD=1` 只可复用已有 App 构建,stage 会检查 rewrite 存在,防止误用普通 Web 构建。转换统计保存在 `desktop/build/webp-metrics.json`。standalone 复制排除 `.env*`,发布物不带开发配置、用户数据库或签名文件。
 
-`pnpm app:verify-images` 从 `allCourses` 递归收集全部 `imageUrl`,启动真实打包 App,使用原 PNG URL 逐个检查 200、`image/webp`、RIFF/WEBP 文件头和 Chromium 实际解码。JSON 证据位于 `desktop/dist/evidence/webp-verification.json`;`python3 desktop/scripts/compare-webp.py`(需 Pillow)据此每门课抽一张生成左右对比图,保留原生 512px,供画质目检。采用 Next 原生 [rewrite](https://nextjs.org/docs/app/api-reference/config/next-config-js/rewrites) 与官方 [cwebp](https://developers.google.com/speed/webp/docs/cwebp),没有新增运行时图片处理依赖。
+`pnpm app:verify-images` 从 `allCourses` 递归收集全部 `imageUrl`,启动真实打包 App,使用原 PNG URL 与对应 `/images-thumb/*.webp` URL 逐个检查 200、`image/webp`、RIFF/WEBP 文件头和 Chromium 实际解码尺寸(512px 原图与 256px 缩略图)。JSON 证据位于 `desktop/dist/evidence/webp-verification.json`;`python3 desktop/scripts/compare-webp.py`(需 Pillow)据此每门课抽一张生成左右对比图,保留原生 512px,供画质目检。采用 Next 原生 [rewrite](https://nextjs.org/docs/app/api-reference/config/next-config-js/rewrites) 与官方 [cwebp](https://developers.google.com/speed/webp/docs/cwebp),没有新增运行时图片处理依赖。
 
 **架构产物**:2026-10-24 用户决定只交付 Apple 芯片 arm64 版,Intel 版按需再做,不生成 universal 包。SQLite 无 ABI 重编译需求,但 Next 构建工具依赖宿主架构的 SWC。Phase 0 曾认为 standalone 会携带该 SWC;本轮实际 staging 未发现 `@next/swc-*` 或 `.node` 二进制,因此不把旧推断当作本轮包内容事实。将来制作 x64 时需要在 x64 环境重新 `next build`,确认 SWC/esbuild 构建依赖可用,再完成 x64 App 冒烟和 Intel Mac 真机验收。当前 release 只接受 arm64 Node,且始终重新构建,不接受 `SKIP_NEXT_BUILD` 跳过。
 
@@ -785,6 +785,8 @@ WebSocket 实验将 24 kHz PCM 直接送入 Realtime，比较单次语音回应�
 开通 Realtime 通话时，HTTP 429 的结构化错误 `error.code` 或 `error.type` 为 `insufficient_quota` 则保留为 `REALTIME_INSUFFICIENT_QUOTA`，课堂提示到 OpenAI 控制台检查余额和账单；其他 429（含空或无法解析的正文）仍为 `REALTIME_RATE_LIMITED`。不回显或记录提供方错误正文。
 
 上文豆包 WS 与文本 agent 时序属于原有模式，原有课堂仍按住说话。Realtime 模式在 `RealtimeClassroom`（`interaction = 'conversation'`）内实现同一 Classroom 接口，开课后自然全双工：常开麦、提供方自动划轮、外放模式关闭时孩子随时插话。首版的按住说话＋HTTP 整段上传 PCM＋服务端串行 turn 已被替换，不保留为第三种子模式。
+
+课堂模式栏与对话状态栏共用开课时传给 `RealtimeClassroom` 的外放模式快照：外放模式提示等老师说完再说，关闭后保留插话提示。
 
 传输：浏览器 `getUserMedia`（echoCancellation/noiseSuppression/autoGainControl）只取一条麦克风轨道，直接加入 `RTCPeerConnection`，老师语音由远端轨道经 `<audio>` 播放，回声由浏览器 WebRTC AEC 处理，不经 worklet／PcmPlayer。浏览器把 SDP offer 交给 `POST /api/realtime {action:'connect'}`；服务端 `realtime/call.ts` 用官方 unified interface（multipart `sdp`+`session`）调用 `/v1/realtime/calls`，长期密钥不出服务端，再以 Location 中的 `rtc_` call id 打开 sideband `wss://api.openai.com/v1/realtime?call_id=…`。connect 返回一条长期 SSE：首个事件为 SDP answer，之后是事务回执与转发的会话状态事件（speech_started/stopped、response.created/done、转写 delta、output_audio_buffer.started/stopped/cleared）。数据通道 `oai-events` 仅用于暂停时发 `output_audio_buffer.clear`。不引入新 SDK，不用 GPT-Live，模型仍为 `gpt-realtime-2.1`。
 

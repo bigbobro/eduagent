@@ -13,7 +13,7 @@ afterEach(() => { cleanup(); vi.clearAllMocks(); });
 it.each(['denied', 'not-determined'])('blocks %s before mounting a classroom controller', async (state) => {
   status.mockResolvedValue(state);
   render(<LessonClient course={{} as Course} />);
-  expect((await screen.findByRole('link', { name: '去设置' })).getAttribute('href')).toBe('/settings');
+  expect((await screen.findByRole('link', { name: '去设置' })).getAttribute('href')).toBe('/settings#mic');
   expect(mount).not.toHaveBeenCalled();
   expect(profiles.load).not.toHaveBeenCalled();
 });

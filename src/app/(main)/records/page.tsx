@@ -3,10 +3,11 @@
 import { useRouter } from 'next/navigation';
 import { RecordsPage } from '@/components/records/RecordsPage';
 import { useLearningRecords } from '@/components/records/useLearningRecords';
+import { saveCurrentLearnerId } from '@/lib/current-learner';
 
 export default function Page() {
   const router = useRouter();
-  const { data, error, reload } = useLearningRecords({ includeStats: true });
+  const { data, error, learnerChoices, reload } = useLearningRecords({ includeStats: true });
   return (
     <RecordsPage
       key={data?.learnerId}
@@ -15,8 +16,11 @@ export default function Page() {
       stats={data?.stats ?? null}
       sessions={data?.sessions ?? null}
       error={error}
+      learnerChoices={learnerChoices}
       onRetry={reload}
       onStart={() => router.push('/')}
+      onPickLearner={learner => saveCurrentLearnerId(learner.id)}
+      onAddLearner={() => router.push('/settings#learner-name')}
     />
   );
 }
