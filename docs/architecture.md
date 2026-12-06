@@ -786,6 +786,8 @@ WebSocket 实验将 24 kHz PCM 直接送入 Realtime，比较单次语音回应�
 
 上文豆包 WS 与文本 agent 时序属于原有模式，原有课堂仍按住说话。Realtime 模式在 `RealtimeClassroom`（`interaction = 'conversation'`）内实现同一 Classroom 接口，开课后自然全双工：常开麦、提供方自动划轮、外放模式关闭时孩子随时插话。首版的按住说话＋HTTP 整段上传 PCM＋服务端串行 turn 已被替换，不保留为第三种子模式。
 
+课堂模式栏与对话状态栏共用开课时传给 `RealtimeClassroom` 的外放模式快照：外放模式提示等老师说完再说，关闭后保留插话提示。
+
 传输：浏览器 `getUserMedia`（echoCancellation/noiseSuppression/autoGainControl）只取一条麦克风轨道，直接加入 `RTCPeerConnection`，老师语音由远端轨道经 `<audio>` 播放，回声由浏览器 WebRTC AEC 处理，不经 worklet／PcmPlayer。浏览器把 SDP offer 交给 `POST /api/realtime {action:'connect'}`；服务端 `realtime/call.ts` 用官方 unified interface（multipart `sdp`+`session`）调用 `/v1/realtime/calls`，长期密钥不出服务端，再以 Location 中的 `rtc_` call id 打开 sideband `wss://api.openai.com/v1/realtime?call_id=…`。connect 返回一条长期 SSE：首个事件为 SDP answer，之后是事务回执与转发的会话状态事件（speech_started/stopped、response.created/done、转写 delta、output_audio_buffer.started/stopped/cleared）。数据通道 `oai-events` 仅用于暂停时发 `output_audio_buffer.clear`。不引入新 SDK，不用 GPT-Live，模型仍为 `gpt-realtime-2.1`。
 
 划轮与打断：会话配置 `semantic_vad`（eagerness `medium`，最长等待 4 秒）、`create_response: true`、`interrupt_response: true`，不开输入转写。提供方自动打断（外放模式关闭时）：孩子一开口，提供方取消进行中的回应并清空未播音频。应用不做打断仲裁，原因见下文“打断机制的踩坑结论”。前端状态由事件推导：awaiting＝麦克风开着且安静，listening＝检测到孩子说话，thinking＝等回应，speaking＝老师在播，paused＝孩子暂停麦克风。提供方把输出音频当作一个缓冲区报告：首尾相接的多个回应只有一次 started（第一个回应 id）和一次 stopped（最后一个回应 id），因此“老师在播”是缓冲区级布尔值，缓冲区排空即视为所有已生成完的回应都已播完。
