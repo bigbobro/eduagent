@@ -59,7 +59,7 @@ export function LessonClient({ course, requestedLearnerId: requested }: LessonCl
           <>
             <p className="mb-6">请到设置页允许麦克风,再回来上课。</p>
             <Link
-              href="/settings"
+              href="/settings#mic"
               className="ui-button ui-button-primary"
             >
               去设置
