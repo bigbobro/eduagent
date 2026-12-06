@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { foodCourse } from '@/data/courses/food';
-import type { AnswerResult } from '@/lib/voice/classroom';
+import type { AnswerResult, LessonStateName } from '@/lib/voice/classroom';
 import { takeEscapedMonster } from '@/lib/word-battle-pref';
 import { BATTLE_END_DELAY_MS, PhasedLessonView } from './PhasedLessonView';
 
@@ -12,17 +12,21 @@ vi.mock('@/lib/voice/realtime-classroom', () => ({ RealtimeClassroom: class {
   interaction = 'conversation'; listeners = new Map<string, Set<(data: any) => void>>();
   handlers = { get: (event: string) => (data: any) => this.listeners.get(event)?.forEach((fn) => fn(data)) };
   constructor() { live = this; }
-  emit(event: string, data?: any) { this.handlers.get(event)?.(data); }
+  private state: LessonStateName = 'awaiting';
+  emit(event: string, data?: any) {
+    if (event === 'state') this.state = data;
+    this.handlers.get(event)?.(data);
+  }
   on(event: string, fn: (data: any) => void) { if (!this.listeners.has(event)) this.listeners.set(event, new Set()); this.listeners.get(event)!.add(fn); }
   off(event: string, fn: (data: any) => void) { this.listeners.get(event)?.delete(fn); }
-  getState() { return 'awaiting'; } getResumeInfo() { return null; }
+  getState() { return this.state; } getResumeInfo() { return null; }
   async startLesson(learnerId: string, options?: object) {
     starts.push([learnerId, options]);
     this.handlers.get('progress')?.({ clearedCardIds: [], totalAttempts: 0, currentPhase: 'interactive', collectedCardIds: ['milk'] });
     this.handlers.get('phase-change')?.('interactive');
     return true;
   }
-  endLesson = vi.fn(async () => {}); presented() {} async setPaused() {} async repeatCard() {}
+  endLesson = vi.fn(async () => {}); presented() {} async presentQuiz() {} async setPaused() {} async repeatCard() {}
 } }));
 const values = new Map<string, string>();
 beforeEach(() => {
@@ -36,6 +40,49 @@ async function start() {
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '我们开始吧' })); });
   return { ...view, c: live, stage: () => view.container.querySelector<HTMLElement>('.bt-stage') };
 }
+
+describe('Realtime speaker mode hints', () => {
+  it.each([
+    { speaker: true, header: '等老师说完再说', dock: '等麻吉说完再说' },
+    { speaker: false, header: '可随时插话', dock: '想插话可以直接说' },
+  ])('uses the session setting throughout the lesson (speaker=$speaker)', async ({ speaker, header, dock }) => {
+    if (!speaker) localStorage.setItem('eduagent.speakerMode', 'off');
+    const { c, stage } = await start();
+    expect(starts).toEqual([['kid', { game: true, speaker }]]);
+    const assertHint = () => expect(screen.getByRole('status', { name: '对话状态' }).textContent).toContain(dock);
+    expect.soft(screen.queryByText(new RegExp(header))).toBeTruthy();
+    act(() => c.emit('state', 'thinking'));
+    expect(screen.getByRole('status', { name: '对话状态' }).textContent).toContain(speaker ? '稍等一下' : '也可以接着说');
+    act(() => c.emit('state', 'speaking'));
+    assertHint();
+
+    // Settings changes apply next lesson, not to the active microphone or hints.
+    localStorage.setItem('eduagent.speakerMode', speaker ? 'off' : 'on');
+    act(() => c.emit('sitting-wrap-up'));
+    expect(stage()).toBeTruthy();
+    expect(screen.getByText(new RegExp(header))).toBeTruthy();
+    assertHint();
+
+    act(() => {
+      c.emit('state', 'quiz-speaking');
+      c.emit('phase-change', 'reinforcement');
+    });
+    expect(screen.getByRole('button', { name: /apple/ })).toBeTruthy();
+    assertHint();
+    for (const quizId of ['q1', 'q2', 'q3', 'q4']) {
+      act(() => c.emit('quiz-result', { quizId, ok: true, next: 'advance' }));
+    }
+    expect(screen.getByText('This is an apple.')).toBeTruthy();
+    assertHint();
+
+    act(() => c.emit('sitting-ended'));
+    fireEvent.click(screen.getByRole('button', { name: '继续上课' }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '我们开始吧' })); });
+    expect(starts.at(-1)).toEqual(['kid', { game: true, speaker: !speaker }]);
+    expect(screen.queryByText(new RegExp(header))).toBeNull();
+    expect(screen.getByText(speaker ? /可随时插话/ : /等老师说完再说/)).toBeTruthy();
+  });
+});
 
 describe('word battle in the Realtime classroom', () => {
   const emit = (revision: number, cardId: string, mastered = true) => act(() => live.handlers.get('answer-result')?.({ cardId, via: 'voice', result: 'correct', mastered, revision }));

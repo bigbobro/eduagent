@@ -1,6 +1,7 @@
 'use client';
 
 import Image from 'next/image';
+import { createContext, useContext } from 'react';
 import { Ellipsis, Mic, MicOff, Pause, Play, Volume2 } from 'lucide-react';
 import maji from '../../../desktop/build-resources/icon-source.png';
 import type { LessonStateName } from '@/lib/voice/classroom';
@@ -16,14 +17,19 @@ const labels: Partial<Record<LessonStateName, [string, string]>> = {
 };
 const CUE_LABEL: [string, string] = ['听一听', '听完再说'];
 
-/** Status for the always-open Realtime conversation. The microphone is never gated by a key; pause is the only control. */
+export const SpeakerModeContext = createContext(false);
+
+/** Status and pause control for the Realtime conversation. */
 /** `cue`: a word-card sound is waiting or playing; the mic is closed, so the idle state reads 「听一听」 instead of 「正在听」. */
 export function ConversationDock({ state, cue, onPause }: { state: LessonStateName; cue?: boolean; onPause: (paused: boolean) => void }) {
-  const [label, hint] = cue && state === 'awaiting' ? CUE_LABEL : labels[state] ?? ['正在连接…', ' '];
+  const speakerMode = useContext(SpeakerModeContext);
+  const [label, defaultHint] = cue && state === 'awaiting' ? CUE_LABEL : labels[state] ?? ['正在连接…', ' '];
+  const speaking = state === 'speaking' || state === 'quiz-speaking';
+  const hint = speakerMode && speaking ? '等麻吉说完再说' : speakerMode && state === 'thinking' ? '稍等一下' : defaultHint;
   const live = state in labels;
   const paused = state === 'paused';
   const visual = paused || !live ? 'preparing' : state === 'quiz-speaking' ? 'speaking' : state;
-  const Icon = paused ? MicOff : state === 'thinking' ? Ellipsis : state === 'speaking' || state === 'quiz-speaking' ? Volume2 : Mic;
+  const Icon = paused ? MicOff : state === 'thinking' ? Ellipsis : speaking ? Volume2 : Mic;
   return <div className="p2-convo">
     <div role="status" aria-label="对话状态" data-conversation-state={state} className={`ui-ptt ui-ptt-${visual}`}>
       <span className="ui-ptt-mic">{visual === 'speaking' ? <Image src={maji} width={48} height={48} alt="" className="rounded-full" /> : <Icon size={22} strokeWidth={1.5} aria-hidden="true" />}</span>
