@@ -21,6 +21,22 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 function response(value: unknown, status = 200) { return new Response(JSON.stringify(value), { status }); }
+it('saves the automatic single-child selection without triggering another list read', async () => {
+  localStorage.removeItem('eduagent.currentLearnerId');
+  const fetch = vi.fn(async (url: string) => {
+    if (url === '/api/settings') return response({ configured: true });
+    if (url === '/api/courses') return response([foodCourse]);
+    if (url === '/api/learners') return response([profiles[0]]);
+    return response(snapshot);
+  });
+  vi.stubGlobal('fetch', fetch);
+
+  render(<HomePage />);
+  await screen.findByRole('button', { name: '开始上课' });
+  expect(localStorage.getItem('eduagent.currentLearnerId')).toBe('a');
+  expect(fetch.mock.calls.filter(([url]) => url === '/api/learners')).toHaveLength(1);
+});
+
 it('shows progress read failures and retries before allowing a start', async () => {
   let failed = true;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {

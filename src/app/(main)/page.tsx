@@ -47,7 +47,7 @@ export default function HomePage() {
         setLearners(items);
         const current = selectedLearner(items) ?? null;
         setLearner(current);
-        saveCurrentLearnerId(current?.id ?? null);
+        saveCurrentLearnerId(current?.id ?? null, { notify: false });
       }).catch(() => {
         if (active && own === request) setProfileError(true);
       });

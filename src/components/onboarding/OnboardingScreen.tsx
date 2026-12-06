@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/Button';
 import { MicSection } from '@/components/settings/MicSection';
 import { ConnectPanel } from '@/components/settings/ConnectPanel';
 import { useSettingsDraft } from '@/components/settings/useSettingsDraft';
-import { loadLearners, saveCurrentLearnerId } from '@/lib/current-learner';
+import { invalidateLearnerLoad, loadLearners, saveCurrentLearnerId } from '@/lib/current-learner';
 import { getMicStatus } from '@/lib/audio/microphone';
 import {
   decideOnboardingStep,
@@ -194,6 +194,7 @@ function ChildStep({ onSkip }: { onSkip: () => void }) {
       if (!response.ok) throw new Error(String(response.status));
       const created = await response.json() as { id?: string };
       if (!created.id) throw new Error('missing id');
+      invalidateLearnerLoad();
       saveCurrentLearnerId(created.id);
       router.replace('/');
     } catch (err) {

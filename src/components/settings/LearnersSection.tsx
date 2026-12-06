@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/Button';
 import { Tag } from '@/components/ui/Tag';
-import { loadLearners, readCurrentLearnerId, saveCurrentLearnerId, type LearnerProfile } from '@/lib/current-learner';
+import { invalidateLearnerLoad, loadLearners, readCurrentLearnerId, saveCurrentLearnerId, type LearnerProfile } from '@/lib/current-learner';
 
 const AVATAR_COLORS = ['#6842FF', '#FF9F2E', '#2DD4BF', '#94A3B8'];
 
@@ -37,6 +37,7 @@ export function LearnersSection() {
         body: JSON.stringify(body),
       });
       if (!response.ok) throw new Error('保存失败，请重试。');
+      invalidateLearnerLoad();
       if (method === 'DELETE' && deleting?.id === readCurrentLearnerId()) saveCurrentLearnerId(null);
       setName('');
       setEditing(null);
