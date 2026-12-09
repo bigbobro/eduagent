@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { splitCourseTitle } from '@/lib/course-title';
 import type { Course } from '@/types/course';
 import type { CourseProgress } from '@/types/progress';
 import { Button } from '@/components/ui/Button';
@@ -30,10 +31,6 @@ function startLabel(status?: CourseProgress): string {
   if (status?.completed) return '从头复习';
   return status?.hasResume ? '继续上课' : '开始上课';
 }
-function courseName(title: string) {
-  const split = title.search(/[A-Za-z]/);
-  return split < 0 ? { zh: title, en: '' } : { zh: title.slice(0, split).trim(), en: title.slice(split) };
-}
 export function lastPracticeLabel(words: CourseProgress['words'], now = new Date()): string | null {
   const times = words.map(word => word.lastPracticed ? new Date(word.lastPracticed).getTime() : NaN).filter(Number.isFinite);
   if (!times.length) return null;
@@ -61,14 +58,14 @@ export function CourseHome({ courses, progress, learnerId, error, onRetry, onCou
   const course = courses.find(item => item.id === selected) ?? groups[0].courses[0] ?? courses[0];
   const status = statuses.get(course.id);
   const group = courseGroup(status);
-  const name = courseName(course.title);
+  const name = splitCourseTitle(course.title);
   const words = course.cards.filter(card => card.kind === 'word');
   const mastery = new Map(status?.words.map(word => [word.word, word]));
   // Same as the done-page mastery scale: >= 2 stars means learned, not clearedCardIds.
   const learned = words.filter(word => (mastery.get(word.english)?.masteryStars ?? 0) >= 2).length;
   const last = status && status.timesStarted > 0 ? lastPracticeLabel(status.words) : null;
   return <div className="home-layout"><nav className="home-side" aria-label="课程列表">{groups.map(group => <section key={group.label} aria-label={group.label}><h2>{group.label} · {group.courses.length}</h2>{group.courses.map(item => {
-    const title = courseName(item.title);
+    const title = splitCourseTitle(item.title);
     return <button type="button" key={item.id} className="home-course" aria-label={item.title} aria-pressed={item.id === course.id} onClick={() => { setSelected(item.id); try { localStorage.setItem(selectionKey(learnerId), item.id); } catch { /* Selection remains usable without storage. */ } }}><span><b>{title.zh}</b><small>{title.en}</small></span><ProgressBar label={`${item.title}进度`} value={statuses.get(item.id)?.progressPercent ?? 0} /></button>;
   })}</section>)}</nav><main className="home-detail"><header className="home-hero"><div className="home-heading"><Tag tone={group === '学完了' ? 'mint' : group === '新课' ? 'grey' : 'purple'}>{group === '学完了' ? '已学完' : group}</Tag><h1>{name.zh}<span>{name.en}</span></h1><p>{course.description}</p><div className="home-progress"><ProgressBar label="单词掌握进度" value={words.length ? learned / words.length * 100 : 0} /><span>已会 {learned} 个 · 还剩 {words.length - learned} 个{last && ` · 上次 ${last}`}</span></div></div><div className="home-actions">{status?.hasResume === true && !status.completed && <Button size="lg" variant="glass" onClick={() => onCourseStart(course.id, { fresh: true })}>从头复习</Button>}<Button size="lg" onClick={() => onCourseStart(course.id)}>{startLabel(status)}</Button></div></header><div className="home-wall" aria-label="本课单词">{words.map(word => {
     const result = mastery.get(word.english);

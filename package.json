@@ -9,9 +9,10 @@
   "packageManager": "pnpm@10.33.2",
   "scripts": {
     "vad:assets": "node scripts/copy-vad-assets.mjs",
-    "predev": "pnpm vad:assets",
-    "prebuild": "pnpm vad:assets",
-    "prestart": "pnpm vad:assets",
+    "thumbs:assets": "node scripts/generate-image-thumbs.mjs",
+    "predev": "pnpm vad:assets && pnpm thumbs:assets",
+    "prebuild": "pnpm vad:assets && pnpm thumbs:assets",
+    "prestart": "pnpm vad:assets && pnpm thumbs:assets",
     "dev": "tsx watch server.ts",
     "build": "next build",
     "start": "NODE_ENV=production tsx server.ts",

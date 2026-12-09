@@ -50,6 +50,7 @@ describe('DoneCelebrateFrame', () => {
       />,
     );
     expect(screen.getByRole('heading', { name: '动物课,过关 2 个词' })).toBeTruthy();
+    expect(screen.getByText('本课已掌握').parentElement?.textContent).toContain('2个词');
     expect(screen.getByText('用时 14 分钟 · 还有 2 个词下次再练')).toBeTruthy();
     ['没练到', '再练练', '好', '很好'].forEach(label => expect(screen.getByText(label)).toBeTruthy());
     expect(screen.queryByText(/准确率/)).toBeNull();

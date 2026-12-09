@@ -166,6 +166,57 @@ describe('PhasedLessonView', () => {
     vi.unstubAllGlobals();
   });
 
+  it('supports roving tabindex and wrapping arrow key navigation on classroom mode radios', () => {
+    const values = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value) });
+    try {
+      render(<PhasedLessonView learnerId="test-learner" course={foodCourse} />);
+      const group = screen.getByRole('radiogroup', { name: '课堂模式' });
+      const [legacy, realtime] = within(group).getAllByRole('radio');
+
+      expect(legacy.tabIndex).toBe(0);
+      expect(realtime.tabIndex).toBe(-1);
+
+      legacy.focus();
+      const rightAllowed = fireEvent.keyDown(legacy, { key: 'ArrowRight' });
+      expect(rightAllowed).toBe(false);
+      expect(document.activeElement).toBe(realtime);
+      expect(realtime.getAttribute('aria-checked')).toBe('true');
+      expect(legacy.getAttribute('aria-checked')).toBe('false');
+      expect(realtime.tabIndex).toBe(0);
+      expect(legacy.tabIndex).toBe(-1);
+      expect(values.get('eduagent.classroomMode')).toBe('realtime');
+
+      // Wraps from last to first on ArrowRight
+      fireEvent.keyDown(realtime, { key: 'ArrowRight' });
+      expect(document.activeElement).toBe(legacy);
+      expect(legacy.getAttribute('aria-checked')).toBe('true');
+      expect(values.get('eduagent.classroomMode')).toBe('legacy');
+
+      // Wraps from first to last on ArrowLeft
+      fireEvent.keyDown(legacy, { key: 'ArrowLeft' });
+      expect(document.activeElement).toBe(realtime);
+      expect(realtime.getAttribute('aria-checked')).toBe('true');
+      expect(values.get('eduagent.classroomMode')).toBe('realtime');
+
+      // ArrowUp / ArrowDown mirror Left / Right
+      fireEvent.keyDown(realtime, { key: 'ArrowUp' });
+      expect(document.activeElement).toBe(legacy);
+      expect(legacy.getAttribute('aria-checked')).toBe('true');
+
+      fireEvent.keyDown(legacy, { key: 'ArrowDown' });
+      expect(document.activeElement).toBe(realtime);
+      expect(realtime.getAttribute('aria-checked')).toBe('true');
+
+      // Unrelated keys do not move selection or prevent default
+      const tabAllowed = fireEvent.keyDown(realtime, { key: 'Tab' });
+      expect(tabAllowed).toBe(true);
+      expect(realtime.getAttribute('aria-checked')).toBe('true');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('moves from intro to interactive after the opening greeting finishes', async () => {
     render(<PhasedLessonView learnerId="test-learner" course={foodCourse} />);
 

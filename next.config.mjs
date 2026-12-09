@@ -9,12 +9,23 @@ const nextConfig = {
     optimizePackageImports: ['framer-motion'],
   },
   // 桌面 App 打包(desktop/scripts/stage.mjs)才开;pnpm dev / 普通 build 不受影响。
+  // Pre-built 256px WebP thumbnails live under /images-thumb; when absent (e.g. dev without cwebp),
+  // fallback rewrites transparently serve the full-size art instead of 404ing.
   ...(process.env.EDUAGENT_STANDALONE === '1' ? {
     output: 'standalone',
     async rewrites() {
-      return [{ source: '/images/:path*.png', destination: '/images-webp/:path*.webp' }];
+      return {
+        afterFiles: [{ source: '/images/:path*.png', destination: '/images-webp/:path*.webp' }],
+        fallback: [{ source: '/images-thumb/:path*.webp', destination: '/images-webp/:path*.webp' }],
+      };
     },
-  } : {}),
+  } : {
+    async rewrites() {
+      return {
+        fallback: [{ source: '/images-thumb/:path*.webp', destination: '/images/:path*.png' }],
+      };
+    },
+  }),
 };
 
 export default nextConfig;

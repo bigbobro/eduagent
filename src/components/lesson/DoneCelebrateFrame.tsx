@@ -2,6 +2,7 @@
 
 import Image from 'next/image';
 import maji from '../../../desktop/build-resources/icon-source.png';
+import { splitCourseTitle } from '@/lib/course-title';
 import type { CourseProgress, SessionSummary } from '@/types/progress';
 import { Button } from '@/components/ui/Button';
 import { ProgressBar } from '@/components/ui/ProgressBar';
@@ -24,7 +25,7 @@ export function DoneCelebrateFrame({ course, session, next, onHome, onAgain, onN
   const learned = course.words.filter(word => word.masteryStars >= 2).length;
   const remaining = course.totalWords - learned;
   const nextLearned = next?.words.filter(word => word.masteryStars >= 2).length ?? 0;
-  const title = course.courseTitle.split(/\s+[A-Za-z]/)[0];
+  const title = splitCourseTitle(course.courseTitle);
   const duration = session ? `用时 ${Math.round(session.durationMs / 60000)} 分钟` : '';
   const later = remaining > 0 ? `还有 ${remaining} 个词下次再练` : '';
 
@@ -35,7 +36,7 @@ export function DoneCelebrateFrame({ course, session, next, onHome, onAgain, onN
           <Image src={maji} alt="麻吉" width={88} height={88} />
           <div>
             <Tag tone="mint">课堂完成</Tag>
-            <h1>{title}课,{remaining === 0 ? `${learned} 个词全部过关` : `过关 ${learned} 个词`}</h1>
+            <h1>{title.zh || title.en}课,{remaining === 0 ? `${learned} 个词全部过关` : `过关 ${learned} 个词`}</h1>
             <p>
               {duration}
               {session?.mode === 'realtime' && <span> · Realtime 模型评估{session.realtimeUsage?.tokenPriceUsd != null ? ` · token 估算 $${session.realtimeUsage.tokenPriceUsd.toFixed(3)}` : session.realtimeUsage?.complete ? ' · 暂无该模型估价' : ' · 用量不完整'}</span>}
@@ -51,7 +52,7 @@ export function DoneCelebrateFrame({ course, session, next, onHome, onAgain, onN
       </section>
       <aside className="done-right">
         <section className="done-kpi">
-          <span>今天学会</span>
+          <span>本课已掌握</span>
           <div>{learned}<small>个词</small></div>
           <ProgressBar value={learned / course.totalWords * 100} label="本课学会单词" />
         </section>

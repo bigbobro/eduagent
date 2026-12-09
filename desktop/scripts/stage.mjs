@@ -9,6 +9,7 @@ import { dirname, join, resolve, relative, basename } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { generateImageThumbs, THUMB_WIDTH } from '../../scripts/generate-image-thumbs.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const out = join(root, 'desktop/build/server');
@@ -92,11 +93,15 @@ await build({
   logLevel: 'info',
 });
 
-// Only the staging copy changes. PNGs under public/images are omitted from the app.
+// Only the staging copy changes. PNGs under public/images (and any dev public/images-thumb) are omitted from the app.
 const images = join(root, 'public/images');
+const devThumbs = join(root, 'public/images-thumb');
 cpSync(join(root, 'public'), join(out, 'public'), {
   recursive: true,
-  filter: (src) => !(src.startsWith(images + '/') && src.endsWith('.png')),
+  filter: (src) =>
+    !(src.startsWith(images + '/') && src.endsWith('.png')) &&
+    src !== devThumbs &&
+    !src.startsWith(devThumbs + '/'),
 });
 function pngs(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -114,8 +119,20 @@ for (const src of sources) {
   pngBytes += statSync(src).size;
   webpBytes += statSync(dest).size;
 }
-writeFileSync(join(root, 'desktop/build/webp-metrics.json'), JSON.stringify({ quality: 82, images: sources.length, pngBytes, webpBytes }, null, 2) + '\n');
-console.log(`[stage] WebP q82: ${sources.length} PNGs, ${pngBytes} -> ${webpBytes} bytes`);
+const thumbStats = await generateImageThumbs({
+  sourceDir: images,
+  outDir: join(out, 'public/images-thumb'),
+  required: true,
+});
+writeFileSync(join(root, 'desktop/build/webp-metrics.json'), JSON.stringify({
+  quality: 82,
+  images: sources.length,
+  pngBytes,
+  webpBytes,
+  thumbWidth: THUMB_WIDTH,
+  thumbWebpBytes: thumbStats.bytes,
+}, null, 2) + '\n');
+console.log(`[stage] WebP q82: ${sources.length} PNGs, ${pngBytes} -> ${webpBytes} bytes (512px) + ${thumbStats.bytes} bytes (${THUMB_WIDTH}px thumbs)`);
 cpSync(join(root, '.next/static'), join(out, '.next/static'), { recursive: true });
 
 const size = execFileSync('du', ['-sh', out]).toString().split('\t')[0];
