@@ -60,7 +60,9 @@ async function main() {
     }
     // Check Chromium decoding, including intrinsic dimensions, for both full 512px art and 256px thumbnails.
     await page.evaluate(async ({ fullPaths, thumbs, fullSize, thumbSize }) => {
-      const check = async (paths: string[], expected: number) => {
+      // Inline loop on purpose: tsx/esbuild wraps named functions declared here in a __name()
+      // helper that does not exist in the page, so page.evaluate would throw ReferenceError.
+      for (const [paths, expected] of [[fullPaths, fullSize], [thumbs, thumbSize]] as [string[], number][]) {
         for (const path of paths) {
           const image = new Image();
           image.src = path;
@@ -69,9 +71,7 @@ async function main() {
             throw new Error(`Unexpected dimensions for ${path}: ${image.naturalWidth}x${image.naturalHeight} (expected ${expected}x${expected})`);
           }
         }
-      };
-      await check(fullPaths, fullSize);
-      await check(thumbs, thumbSize);
+      }
     }, { fullPaths: urls, thumbs: thumbUrls, fullSize: FULL_IMAGE_WIDTH, thumbSize: THUMB_WIDTH });
     writeFileSync(join(evidence, 'webp-verification.json'), JSON.stringify({
       appPath, courses, references: courses.reduce((n, course) => n + course.imageUrls.length, 0),
