@@ -41,8 +41,13 @@ const CLASSROOM_MODES = [
   { id: 'realtime', label: 'Realtime 自然对话 · OpenAI' },
 ] as const;
 
-export function PhasedLessonView({ course, learnerId, learnerName, fresh, onStarted }: PhasedLessonViewProps) {
+export function PhasedLessonView({ course: incomingCourse, learnerId, learnerName, fresh, onStarted }: PhasedLessonViewProps) {
   const router = useRouter();
+  // The classroom's lifetime follows the course id, not the prop's object identity: a server re-render
+  // (route refresh, query change) delivers an equal but new Course object, and re-running the classroom
+  // effect for it would end the running lesson (a Realtime call hung up right after connecting).
+  const [course, setCourse] = useState(incomingCourse);
+  if (incomingCourse.id !== course.id) setCourse(incomingCourse);
   const [mode, setMode] = useState<'legacy' | 'realtime'>('legacy');
   const modeRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const selectMode = (next: (typeof CLASSROOM_MODES)[number]['id']) => {

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CourseProgress } from '@/types/progress';
 import { foodCourse } from '@/data/courses/food';
+import { animalsCourse } from '@/data/courses/animals';
 import { PhasedLessonView } from './PhasedLessonView';
 
 const routerPush = vi.hoisted(() => vi.fn());
@@ -225,6 +226,24 @@ describe('PhasedLessonView', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /按住空格说话/ })).toBeTruthy();
     });
+  });
+
+  it('keeps the running lesson when a server re-render delivers an equal but new course object', async () => {
+    const { rerender } = render(<PhasedLessonView learnerId="test-learner" course={foodCourse} />);
+    fireEvent.click(screen.getByRole('button', { name: /我们开始吧/ }));
+    await screen.findByRole('button', { name: /按住空格说话/ });
+    const running = phasedInstances[0];
+    const endLesson = vi.spyOn(running, 'endLesson');
+    // An RSC re-render (e.g. dropping ?fresh=1 from the URL) deserializes the same course into a new object.
+    rerender(<PhasedLessonView learnerId="test-learner" course={JSON.parse(JSON.stringify(foodCourse))} />);
+    await act(async () => {});
+    expect(endLesson).not.toHaveBeenCalled();
+    expect(phasedInstances).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /按住空格说话/ })).toBeTruthy();
+    // A different course is a different lesson: the running one ends.
+    rerender(<PhasedLessonView learnerId="test-learner" course={animalsCourse} />);
+    await waitFor(() => expect(endLesson).toHaveBeenCalledTimes(1));
+    expect(phasedInstances).toHaveLength(2);
   });
 
   it('offers a working retry control when the phase controller reports a failed transition', async () => {

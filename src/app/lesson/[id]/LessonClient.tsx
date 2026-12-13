@@ -41,11 +41,13 @@ export function LessonClient({ course, requestedLearnerId: requested }: LessonCl
     return () => { active = false; };
   }, [requested, router, status]);
   // One-shot flag: once the lesson started, drop it so a page refresh resumes instead of restarting.
+  // history.replaceState only rewrites the URL (Next keeps useSearchParams in sync); router.replace would
+  // re-render the page from the server while the lesson is connecting, for nothing but the address bar.
   const clearFresh = () => {
     const next = new URLSearchParams(searchParams.toString());
     next.delete('fresh');
     const query = next.toString();
-    router.replace(query ? `${pathname}?${query}` : pathname);
+    window.history.replaceState(null, '', query ? `${pathname}?${query}` : pathname);
   };
   // Do not mount the controller (or prewarm the recorder) until access is allowed.
   if (status !== 'granted') return (
