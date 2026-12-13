@@ -16,6 +16,8 @@ if (!/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(base)) throw new Error('Loop
 const live = args.includes('--live');
 // Experimental: needs manual turn mode: a server started with REALTIME_TURN_MODE=manual, or EDUAGENT_APP=1 + EDUAGENT_SETTINGS_PATH pointing at a settings.json with realtimeTurnMode "manual". The page's own VAD turns the injected audio into speech start/end signals (offline too).
 const manualTurn = args.includes('--manual-turn');
+// Home 「从头复习」 entry: open the lesson with ?fresh=1, which the page drops from the URL once the lesson started.
+const fresh = args.includes('--fresh');
 if (live === args.includes('--mock')) throw new Error('Choose --live or --mock explicitly');
 const course = getCourseById(option('--course', 'animals')) as Course;
 if (!course) throw new Error('Unknown course');
@@ -62,6 +64,7 @@ async function main() {
   let sessionId = ''; let quizId = ''; let endStatus = 0;
   let guardDb: Database | undefined;
   let currentTarget = course.cards[0].id;
+  let startSentFresh = false; let endRequested = false;
   let lessonStarted = 0;
   try {
     if (live && args.includes('--full')) {
@@ -77,7 +80,8 @@ async function main() {
       if (!req.url().endsWith('/api/realtime')) return;
       const body = req.postDataJSON();
       if (body.action === 'speech') { speechSignals.push({ phase: body.phase, t: Date.now(), voicedMs: body.voicedMs }); return; }
-      if (body.action === 'start') lessonStarted = Date.now();
+      if (body.action === 'start') { lessonStarted = Date.now(); startSentFresh = body.fresh === true; }
+      if (body.action === 'end') endRequested = true;
       if (body.action === 'presented') currentTarget = body.target.id;
       if (body.action === 'present-quiz') quizId = body.quizId;
       if (body.action !== 'presented') requests.push({ action: body.action, quizId: body.quizId, target: body.target });
@@ -149,15 +153,25 @@ async function main() {
     }, { generator: live || manualTurn });
     // The desktop shell may still be finishing its own first navigation; retry once if it aborts ours.
     if (desktop) await page.waitForLoadState('load').catch(() => {});
-    await page.goto(`${base}/lesson/${course.id}?learnerId=${learner.id}`).catch(async (error) => {
+    const lessonUrl = `${base}/lesson/${course.id}?learnerId=${learner.id}${fresh ? '&fresh=1' : ''}`;
+    await page.goto(lessonUrl).catch(async (error) => {
       if (!desktop || !String(error).includes('ERR_ABORTED')) throw error;
-      await page.waitForTimeout(1000); await page.goto(`${base}/lesson/${course.id}?learnerId=${learner.id}`);
+      await page.waitForTimeout(1000); await page.goto(lessonUrl);
     });
     await page.getByRole('radio', { name: /Realtime/ }).click();
     await page.getByRole('button', { name: '我们开始吧' }).click();
     const dock = page.getByRole('status', { name: '对话状态' });
     await dock.waitFor({ timeout: 60000 });
     if (await page.getByRole('button', { name: '按住空格说话' }).count()) throw new Error('Conversation classroom still shows push-to-talk');
+    if (fresh) {
+      // Regression: dropping the flag used to re-render the page from the server and end the call right after it connected.
+      if (!startSentFresh) throw new Error('--fresh: the start request did not ask for a fresh lesson');
+      await page.waitForURL((url) => !url.searchParams.has('fresh'), { timeout: 10000 }).catch(() => { throw new Error('--fresh: the fresh flag is still in the URL after the lesson started'); });
+      await page.waitForTimeout(2000);
+      if (endRequested) throw new Error('--fresh: the page ended the lesson by itself right after it started');
+      results.fresh = { startSentFresh, urlCleared: true, endedEarly: false };
+      log('fresh start: flag dropped from the URL, call kept');
+    }
     await page.screenshot({ path: path.join(out, 'interactive.png') });
     const state = async () => (await page.locator('[data-conversation-state]').first().getAttribute('data-conversation-state').catch(() => null)) ?? 'none';
     const until = async (label: string, check: () => Promise<boolean>, ms: number) => {

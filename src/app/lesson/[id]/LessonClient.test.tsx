@@ -26,10 +26,14 @@ it('mounts the classroom after microphone access is allowed', async () => {
   expect(screen.getByText('安安')).toBeTruthy();
   expect(profiles.load).toHaveBeenCalledTimes(1);
 });
-it('drops only the fresh flag from the URL after the lesson started', async () => {
+it('drops only the fresh flag from the URL after the lesson started, without a server navigation', async () => {
   status.mockResolvedValue('granted');
   profiles.load.mockResolvedValue([{ id: 'a' }]);
+  const replaceState = vi.spyOn(window.history, 'replaceState');
   render(<LessonClient course={{} as Course} requestedLearnerId="a" />);
   (await screen.findByText('started')).click();
-  expect(profiles.router.replace).toHaveBeenCalledWith('/lesson/food?learnerId=a');
+  expect(replaceState).toHaveBeenCalledWith(null, '', '/lesson/food?learnerId=a');
+  // router.replace re-renders the page from the server mid-connect, which used to end the running lesson.
+  expect(profiles.router.replace).not.toHaveBeenCalled();
+  replaceState.mockRestore();
 });
