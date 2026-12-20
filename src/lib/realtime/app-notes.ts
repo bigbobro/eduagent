@@ -2,7 +2,7 @@ import type { WordCard } from '@/types/course';
 import type { assessorReportSchema } from '@/lib/realtime-protocol';
 
 type Report = ReturnType<typeof assessorReportSchema.parse>;
-type Context = { wrapped: boolean; clearedCardIds: string[]; interactive: boolean; cards: readonly WordCard[] };
+type Context = { verdictCardId: string | undefined; wrapped: boolean; clearedCardIds: string[]; interactive: boolean; cards: readonly WordCard[] };
 type Note = { kind: 'verdict' | 'mismatch' | 'echo' | 'stuck' | 'done'; text: string; log: { result: Report['result'] } | { count: number } };
 
 type Pending = { text: string; count: number; targetId: string };
@@ -14,17 +14,17 @@ interface Rule {
 }
 
 function verdictRule(): Rule {
-  let pending: { text: string; result: Report['result'] } | null = null;
+  let pending: { targetId: string; text: string; result: Report['result'] } | null = null;
   return {
     report(card, report) {
       const heard = JSON.stringify(report.heard.slice(0, 80));
-      pending = { result: report.result, text: report.result === 'not_attempt'
+      pending = { targetId: card.id, result: report.result, text: report.result === 'not_attempt'
         ? `[app] Heard: the child's last message was not a try at the screen card ${card.english} (heard ${heard}).`
         : `[app] Heard: on the card ${card.english} the app judged the child's last answer as ${report.result} (heard ${heard}).` };
     },
-    take() {
+    take({ verdictCardId }) {
       const note = pending; pending = null;
-      return note ? { kind: 'verdict', text: note.text, log: { result: note.result } } : null;
+      return note && note.targetId === verdictCardId ? { kind: 'verdict', text: note.text, log: { result: note.result } } : null;
     },
   };
 }

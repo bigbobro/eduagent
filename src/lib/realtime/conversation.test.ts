@@ -125,7 +125,17 @@ describe('natural conversation input binding and tool execution', () => {
     expect(published.at(-1)?.assessment).toMatchObject({ target_id: 'apple' });
     expect(attempts('apple')).toBe(1); expect(attempts('milk')).toBe(0);
     expect(session.memory.clearedCardIds).toEqual(['apple']); expect(session.memory.currentCardId).toBe('milk');
-    expect(appNotes()).toEqual([`[app] Heard: on the card apple the app judged the child's last answer as correct (heard "i1").`]);
+    expect(appNotes()).toEqual([]);
+  });
+  it('drops a queued verdict when show_card commits before the browser acknowledges the change', () => {
+    speech('apple'); created('move'); assessed('apple');
+    done('move', [call('show_card', { card_id: 'milk' })]);
+    expect(outputs().at(-1)).toMatchObject({ ok: true, displayed_card: 'milk' });
+    expect(session.memory.clearedCardIds).toContain('apple');
+    expect(getDb().prepare('SELECT user_input FROM interaction_logs WHERE lesson_id = ?').get(session.id)).toMatchObject({ user_input: 'apple' });
+    expect(appNotes()).toEqual([]);
+    conversation.setPresented({ kind: 'card', id: 'milk' });
+    expect(appNotes()).toEqual([]);
   });
   it('assesses and saves the whole sentence when its course sentence card is on screen', () => {
     const card = foodCourse.cards.find((c) => c.id === 'sentence_apple')!;
