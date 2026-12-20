@@ -1540,10 +1540,14 @@ describe('stuck word reminders', () => {
       ]);
     } finally { info.mockRestore(); }
   });
-  it('ignores sentence and quiz targets', () => {
-    const sentence = session.course.cards.find((card) => card.kind === 'sentence')!;
-    conversation.setPresented({ kind: 'card', id: sentence.id });
-    for (let n = 0; n < 4; n++) attempt(`sentence${n}`);
+  it('counts sentence cards like word cards, with a sentence-shaped reminder', () => {
+    conversation.setPresented({ kind: 'card', id: 'sentence_water' });
+    for (const [n, result] of Array.from(['close', 'wrong', 'close'].entries())) attempt(`water${n}`, result);
+    expect(stuck()).toEqual([]);
+    attempt('water3', 'close');
+    expect(stuck()).toEqual(['[app] The child has tried I want water. 4 times in a row without getting it right. Do not ask them to say it again now. Say the correct sentence naturally once and, in that same turn, use show_card to move to another card; return to this sentence later or next sitting. Do not tell the child "先停一下" or "待会儿再练"; just show the next card.']);
+  });
+  it('ignores quiz targets', () => {
     changePhase(session, 'reinforcement');
     const quiz = session.course.phases.reinforcement.quizzes.find((q) => q.type === 'repeat-after-me')!;
     conversation.setPresented({ kind: 'quiz', id: quiz.id });
@@ -1572,6 +1576,28 @@ describe('stuck word reminders', () => {
   });
 });
 
+
+describe('sentence small-word slips', () => {
+  it('judges a / an and singular / plural slips as close in both assessor instructions and the result description', () => {
+    conversation.setPresented({ kind: 'card', id: 'sentence_apple' }); speech('slip');
+    const request = assessRequests()[0].response;
+    for (const text of [request.instructions, request.tools[0].parameters.properties.result.description]) {
+      expect(text).toContain('For a sentence target, a slip only in a small word (a / an, singular / plural, e.g. "This is a apple.") is close, not correct and not wrong.');
+    }
+  });
+  it('never passes a sentence card on a close answer, even when the assessor says mastered', () => {
+    conversation.setPresented({ kind: 'card', id: 'sentence_apple' });
+    speech('slip'); assessed('slip', { result: 'close', heard: 'This is a apple.', mastered: true, next_action: 'advance' });
+    expect(session.memory.clearedCardIds).not.toContain('sentence_apple');
+    speech('right'); assessed('right', { result: 'correct', heard: 'This is an apple.', mastered: true });
+    expect(session.memory.clearedCardIds).toContain('sentence_apple');
+  });
+  it('tells the teacher to say the right sentence once and move on after a small-word slip', () => {
+    const fixed = (conversation.sessionConfig('m') as { instructions: string }).instructions;
+    const section = fixed.slice(fixed.indexOf('SENTENCES:'), fixed.indexOf('APP VERDICT:'));
+    expect(section).toContain('If the child says a course sentence with a slip only in a small word (a / an, singular / plural), say the correct sentence once in your reaction ("差一点，是 This is an apple。") and move on; do not ask them to fix it.');
+  });
+});
 
 describe('whole-word assessor standard', () => {
   it('uses the same child-accent tolerance in instructions and the result tool description', () => {

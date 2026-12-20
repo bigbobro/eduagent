@@ -71,11 +71,12 @@ function stuckRule(): Rule {
   let pending: Pending | null = null;
   return {
     saved(card, report, context) {
-      if (card.kind !== 'word') return;
       const count = report.result === 'correct' ? 0 : (counts.get(card.id) ?? 0) + 1;
       counts.set(card.id, count);
       if (count > 0 && count % 4 === 0 && !context.wrapped) pending = { count, targetId: card.id,
-        text: `[app] The child has tried ${card.english} ${count} times in a row without getting it right. Do not ask them to say it again now. Say the correct word naturally once in one sentence and, in that same turn, use show_card to move to another word; return to this word later or next sitting. Do not tell the child "先停一下" or "待会儿再练"; just show the next card.` };
+        text: `[app] The child has tried ${card.english} ${count} times in a row without getting it right. Do not ask them to say it again now. ${card.kind === 'word'
+          ? 'Say the correct word naturally once in one sentence and, in that same turn, use show_card to move to another word; return to this word later or next sitting.'
+          : 'Say the correct sentence naturally once and, in that same turn, use show_card to move to another card; return to this sentence later or next sitting.'} Do not tell the child "先停一下" or "待会儿再练"; just show the next card.` };
     },
     take(context) {
       const note = pending; pending = null;
