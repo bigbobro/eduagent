@@ -581,6 +581,22 @@ describe('app assessment notes to the teacher', () => {
     speech('try'); assessed('try', { mastered: false });
     expect(instructions()).toBe(fixed); expect(sent.some((event) => event.type === 'session.update')).toBe(false);
   });
+  it('sets 6 new words per sitting, leaves extra words to the app and never stops or offers a break unasked', () => {
+    const fixed = (conversation.sessionConfig('m') as { instructions: string }).instructions;
+    expect(fixed).toContain('teaches 6 new words (recalling words passed before does not count)');
+    expect(fixed).toContain('do not start another new word unless an [app] message lists it for this sitting (State does when only one or two words are left in the whole course)');
+    expect(fixed).toContain('Before the app\'s time check, never tell the child the lesson is stopping (no "先停在这里", "下次继续").');
+    expect(fixed).toContain('Never suggest a break or ask whether they want to rest on your own.');
+    expect(fixed).not.toContain('4-6');
+    conversation.setPresented({ kind: 'card', id: 'milk' });
+    expect(states().at(-1)).toContain('This sitting teaches only 6 of them as new words;');
+  });
+  it('lists self-narration among the phrases the teacher never says', () => {
+    const fixed = (conversation.sessionConfig('m') as { instructions: string }).instructions;
+    const section = fixed.slice(fixed.indexOf('NO BOOKKEEPING TALK:'), fixed.indexOf('SCREEN FIRST:'));
+    for (const phrase of ['"我听到了你的回答"', '"我先听一下你的说法，然后……"', '"我来想想怎么……"', '"我来帮你……，然后……"']) expect(section).toContain(phrase);
+    expect(section).toContain('respond directly to what the child said');
+  });
 });
 
 it('queues the completion goodbye once when the last repeat-after-me question is assessed correct', () => {
@@ -788,6 +804,10 @@ describe('sitting timing', () => {
     expect(notes[0]).toContain('[app] Time check'); expect(notes[0]).toContain('WORD BATTLE');
     expect(notes[0]).toContain('without saying the English word yourself'); expect(notes[0]).toContain('call end_sitting');
     expect(notes[0]).toContain('in that same turn put the first');
+    expect(notes[0]).toContain('one at a time, card first: put that word on the screen with show_card');
+    expect(notes[0]).toContain('and ask for it only after its result');
+    expect(notes[0]).toContain('Never ask for a word whose card is not on the screen yet.');
+    expect(notes[0]).toContain('do not say it yourself (no "打中了", "拿回来了", "赢回来了")');
     expect(notes[0]).not.toContain('already switched');
     expect(wrapUps).toBe(0); expect(creates()).toHaveLength(0); expect(sittingEnds).toBe(0);
     speech('before-battle'); assessed('before-battle');
@@ -1185,7 +1205,7 @@ describe('repeated correct card reminders', () => {
   });
   it('excludes three opening recalls from the quota after four new words', () => {
     conversation.close();
-    session.memory.clearedCardIds = ['apple', 'milk', 'water', 'banana', 'egg', 'juice'];
+    session.memory.clearedCardIds = ['apple', 'milk', 'water', 'banana', 'egg'];
     conversation = new NaturalConversation(session, {
       send: event => sent.push(event), publish: receipt => published.push(receipt), sittingEnded: () => {},
     });
@@ -1195,10 +1215,24 @@ describe('repeated correct card reminders', () => {
       expect(attempts(id)).toBe(1);
     }
     attempt('cheese2'); attempt('cheese3');
-    expect(doneNotes()).toEqual([head('cheese') + untriedText(['carrot', 'chicken']) + tail]);
+    expect(doneNotes()).toEqual([head('cheese') + untriedText(['juice', 'carrot', 'chicken']) + tail]);
   });
   it('D: after 6 words with nothing to return to, asks for a different card instead of new words', () => {
     const six = ['apple', 'banana', 'bread', 'milk', 'egg', 'rice'];
+    for (let round = 0; round < 2; round++) for (const id of six) { show(id); attempt(`${id}${round}`, 'wrong'); }
+    sentence();
+    expect(doneNotes()).toEqual([head('This is an apple.') + otherCardText + tail]);
+  });
+  it.each([[['water']], [['water', 'juice']]])('after 6 new words, still teaches the last untried words %j of the course', (left) => {
+    const six = ['apple', 'banana', 'bread', 'milk', 'egg', 'rice'];
+    onlyLeft(...six, ...left);
+    for (let round = 0; round < 2; round++) for (const id of six) { show(id); attempt(`${id}${round}`, 'wrong'); }
+    sentence();
+    expect(doneNotes()).toEqual([head('This is an apple.') + untriedText(left) + tail]);
+  });
+  it('after 6 new words with 3 untried words left in the course, stays at 6', () => {
+    const six = ['apple', 'banana', 'bread', 'milk', 'egg', 'rice'];
+    onlyLeft(...six, 'water', 'juice', 'cake');
     for (let round = 0; round < 2; round++) for (const id of six) { show(id); attempt(`${id}${round}`, 'wrong'); }
     sentence();
     expect(doneNotes()).toEqual([head('This is an apple.') + otherCardText + tail]);
@@ -1225,6 +1259,72 @@ describe('repeated correct card reminders', () => {
     for (let n = 1; n <= 3; n++) attempt('card' + n);
     changePhase(session, 'reinforcement'); done('busy');
     expect(doneNotes()).toEqual([]);
+  });
+});
+
+describe('last words of the course past the 6-word quota', () => {
+  const six = ['apple', 'banana', 'bread', 'milk', 'egg', 'rice'];
+  const attempt = (id: string, mastered: boolean) => { speech(id); assessed(id, { result: 'correct', mastered, next_action: mastered ? 'advance' : 'retry' }); };
+  /** Normal passing: one echo, one unaided recall, then the next card. Never three correct in a row on one card. */
+  const learn = (id: string) => { conversation.setPresented({ kind: 'card', id }); attempt(`${id}-echo`, false); attempt(`${id}-recall`, true); };
+  const extraText = (ids: string[]) => ` 6 new words have been taught this sitting, and only these words of the whole course are still untaught: ${JSON.stringify(ids)}. Teach them in this sitting too, once the current word is finished.`;
+  const extra = () => states().at(-1)?.match(/ 6 new words have been taught this sitting.*finished\./)?.[0] ?? null;
+  const course = (n: number) => { session.course = { ...foodCourse, cards: foodCourse.cards.filter((card) => card.kind === 'sentence' || foodCourse.cards.indexOf(card) < n) }; };
+  const restart = (cleared: string[]) => {
+    conversation.close(); session.memory.clearedCardIds = cleared; sent.length = 0;
+    conversation = new NaturalConversation(session, { send: (event) => sent.push(event as Record<string, any>), publish: (receipt) => published.push(receipt), sittingEnded: () => {} }, SITTING, { silence: NO_NUDGE });
+    teacherSpoke();
+  };
+
+  it('7-word course: lists the last word once 6 new words passed normally, and drops it once that word was taught', () => {
+    course(7);
+    for (const id of six) { expect(extra()).toBeNull(); learn(id); }
+    expect(extra()).toBe(extraText(['water']));
+    learn('water');
+    expect(extra()).toBeNull(); expect(doneNotes()).toEqual([]);
+  });
+  it('8-word course: both remaining words get taught, one after the other', () => {
+    course(8);
+    for (const id of six) learn(id);
+    expect(extra()).toBe(extraText(['water', 'juice']));
+    learn('water'); expect(extra()).toBe(extraText(['juice']));
+    learn('juice'); expect(extra()).toBeNull();
+    expect(doneNotes()).toEqual([]);
+  });
+  it('12-word resume with 4 passed and 3 opening recalls: lists the last 2 after 6 new words', () => {
+    restart(['apple', 'banana', 'bread', 'milk']);
+    for (const id of ['apple', 'banana', 'bread']) { conversation.setPresented({ kind: 'card', id }); attempt(`${id}-recall`, true); }
+    for (const id of ['egg', 'rice', 'water', 'juice', 'cake']) learn(id);
+    expect(extra()).toBeNull();
+    learn('cheese'); expect(extra()).toBe(extraText(['carrot', 'chicken']));
+    learn('carrot'); expect(extra()).toBe(extraText(['chicken']));
+    expect(doneNotes()).toEqual([]);
+  });
+  it('does not add words when 3 are still untaught', () => {
+    course(9);
+    for (const id of six) learn(id);
+    expect(extra()).toBeNull();
+  });
+  it('drops the list once practice starts', () => {
+    course(7);
+    for (const id of six) learn(id);
+    expect(extra()).not.toBeNull();
+    created('practice'); done('practice', [call('start_practice', {})]);
+    expect(states().at(-1)).toContain('phase reinforcement'); expect(extra()).toBeNull();
+  });
+  it('drops the list after the time check', () => {
+    vi.useFakeTimers();
+    try {
+      course(7);
+      conversation.close(); sent.length = 0;
+      conversation = new NaturalConversation(session, { send: (event) => sent.push(event as Record<string, any>), publish: (receipt) => published.push(receipt), sittingEnded: () => {} }, { wrapUpMs: 10, goodbyeMs: 1000 }, { silence: NO_NUDGE });
+      teacherSpoke(); conversation.setPresented({ kind: 'card', id: 'apple' });
+      conversation.start(false); created('opening', { ...creates().at(-1)!.response.metadata }); done('opening');
+      for (const id of six) learn(id);
+      expect(extra()).not.toBeNull();
+      vi.advanceTimersByTime(10); created('after'); done('after');
+      expect(extra()).toBeNull();
+    } finally { conversation.close(); vi.useRealTimers(); }
   });
 });
 
@@ -1331,6 +1431,7 @@ describe('experimental manual-turn mode (server VAD off)', () => {
     expect(game).toContain(GAME_RULES);
     expect(game).toContain('lands as a bigger spell');
     expect(game).toContain('The battle comes only at the end');
+    expect(game).toContain('never announce a hit or a win yourself (no "打中了", "拿回来了", "赢回来了")');
     expect(game.startsWith(text(new NaturalConversation(session, port)))).toBe(true); // appended, the rest is untouched
   });
   it('uses medium provider VAD in auto mode and turns it off in manual mode', () => {
@@ -1499,21 +1600,46 @@ describe('stuck word reminders', () => {
       created('busy'); attempt('echo1', 'correct'); attempt('echo2', 'correct');
       for (let n = 1; n <= 4; n++) attempt(`private${n}`);
       for (let n = 1; n <= 3; n++) attempt(`chat${n}`, 'not_attempt');
-      conversation.setPresented({ kind: 'card', id: 'sentence_milk' });
-      for (let n = 1; n <= 3; n++) attempt('milk' + n, 'correct');
       expect(stuck()).toEqual([]); done('busy');
-      expect(appNotes()).toHaveLength(5); expect(appNotes()[4]).toContain('answered I like milk. correctly 3 times');
-      expect(info.mock.calls.at(-1)).toEqual(['app note', { module: 'realtime-conversation', sessionId: session.id, kind: 'done', count: 3 }]);
+      expect(appNotes()).toHaveLength(4);
+      expect(info.mock.calls.at(-1)).toEqual(['app note', { module: 'realtime-conversation', sessionId: session.id, kind: 'stuck', count: 4 }]);
+      expect(appNotes()[0]).toContain('[app] Heard:'); expect(appNotes()[1]).toContain("The child's last 3 messages");
       expect(appNotes()[2]).toContain('The child has now said'); expect(appNotes()[3]).toContain('The child has tried');
       expect(info.mock.calls.filter(([message, fields]) => message === 'app note' && fields?.kind === 'stuck')).toEqual([
         ['app note', { module: 'realtime-conversation', sessionId: session.id, kind: 'stuck', count: 4 }],
       ]);
     } finally { info.mockRestore(); }
   });
-  it('ignores sentence and quiz targets', () => {
-    const sentence = session.course.cards.find((card) => card.kind === 'sentence')!;
-    conversation.setPresented({ kind: 'card', id: sentence.id });
-    for (let n = 0; n < 4; n++) attempt(`sentence${n}`);
+  it('counts sentence cards like word cards, with a sentence-shaped reminder', () => {
+    conversation.setPresented({ kind: 'card', id: 'sentence_water' });
+    for (const [n, result] of Array.from(['close', 'wrong', 'close'].entries())) attempt(`water${n}`, result);
+    expect(stuck()).toEqual([]);
+    attempt('water3', 'close');
+    expect(stuck()).toEqual(['[app] The child has tried I want water. 4 times in a row without getting it right. Do not ask them to say it again now. Say the correct sentence naturally once and, in that same turn, use show_card to move to another card; return to this sentence later or next sitting. Do not tell the child "先停一下" or "待会儿再练"; just show the next card.']);
+  });
+  it.each(['assessed first', 'show_card first', 'browser first'])('drops a stale sentence reminder when the card changes (%s), and keeps the count', (order) => {
+    conversation.setPresented({ kind: 'card', id: 'sentence_apple' });
+    for (let n = 0; n < 3; n++) attempt(`apple${n}`);
+    speech('apple3');
+    if (order === 'browser first') { conversation.setPresented({ kind: 'card', id: 'sentence_milk' }); assessed('apple3', { result: 'close', mastered: false }); }
+    else {
+      created('move');
+      if (order === 'assessed first') { assessed('apple3', { result: 'close', mastered: false }); done('move', [call('show_card', { card_id: 'sentence_milk' })]); }
+      else { done('move', [call('show_card', { card_id: 'sentence_milk' })]); assessed('apple3', { result: 'close', mastered: false }); }
+      conversation.setPresented({ kind: 'card', id: 'sentence_milk' });
+    }
+    expect(stuck()).toEqual([]);
+    conversation.setPresented({ kind: 'card', id: 'sentence_apple' });
+    for (let n = 4; n < 8; n++) attempt(`apple${n}`);
+    expect(stuck()).toHaveLength(1); expect(stuck()[0]).toContain('This is an apple. 8 times');
+  });
+  it('drops a queued stuck reminder when practice starts before writing', () => {
+    created('busy');
+    for (let n = 0; n < 4; n++) attempt(`apple${n}`);
+    changePhase(session, 'reinforcement'); done('busy');
+    expect(stuck()).toEqual([]);
+  });
+  it('ignores quiz targets', () => {
     changePhase(session, 'reinforcement');
     const quiz = session.course.phases.reinforcement.quizzes.find((q) => q.type === 'repeat-after-me')!;
     conversation.setPresented({ kind: 'quiz', id: quiz.id });
@@ -1542,6 +1668,33 @@ describe('stuck word reminders', () => {
   });
 });
 
+
+describe('sentence small-word slips', () => {
+  it('adds the small-word rule, with plural endings first, only when a sentence card is the target', () => {
+    const rule = ' On this sentence card, a slip only in a small word (a / an, singular / plural, including a missing plural ending, e.g. "This is a apple.") is close, not correct and not wrong; for a plural ending this comes before the tolerance for an omitted final consonant.';
+    conversation.setPresented({ kind: 'card', id: 'sentence_apple' }); speech('slip');
+    conversation.setPresented({ kind: 'card', id: 'apple' }); speech('word');
+    changePhase(session, 'reinforcement'); conversation.setPresented({ kind: 'quiz', id: 'q5' }); speech('quiz');
+    const [sentence, word, quiz] = assessRequests().map((e) => e.response);
+    expect(sentence.instructions).toContain(`the English sentence "This is an apple." (这是一个苹果。).${rule}`);
+    for (const request of [word, quiz]) expect(request.instructions).not.toContain('small word');
+    expect(quiz.instructions).toContain('practice question q5, repeat the whole sentence "This is an apple."');
+    for (const request of [sentence, word, quiz]) expect(request.tools[0].parameters.properties.result.description).not.toContain('small word');
+  });
+  it('never passes a sentence card on a close answer, even when the assessor says mastered', () => {
+    conversation.setPresented({ kind: 'card', id: 'sentence_apple' });
+    speech('slip'); assessed('slip', { result: 'close', heard: 'This is a apple.', mastered: true, next_action: 'advance' });
+    expect(session.memory.clearedCardIds).not.toContain('sentence_apple');
+    speech('right'); assessed('right', { result: 'correct', heard: 'This is an apple.', mastered: true });
+    expect(session.memory.clearedCardIds).toContain('sentence_apple');
+  });
+  it('tells the teacher to say the right sentence once and move on after a small-word slip', () => {
+    const fixed = (conversation.sessionConfig('m') as { instructions: string }).instructions;
+    const section = fixed.slice(fixed.indexOf('SENTENCES:'), fixed.indexOf('APP VERDICT:'));
+    expect(section).toContain('On a sentence card, if the child says its sentence with a slip only in a small word (a / an, singular / plural), say the correct sentence once in your reaction ("差一点，是 This is an apple。") and move on; do not ask them to fix it.');
+    expect(section).toContain('A child who puts the screen word into a sentence of their own is welcome and needs no correction of the rest of that sentence.');
+  });
+});
 
 describe('whole-word assessor standard', () => {
   it('uses the same child-accent tolerance in instructions and the result tool description', () => {

@@ -71,25 +71,50 @@ function stuckRule(): Rule {
   let pending: Pending | null = null;
   return {
     saved(card, report, context) {
-      if (card.kind !== 'word') return;
       const count = report.result === 'correct' ? 0 : (counts.get(card.id) ?? 0) + 1;
       counts.set(card.id, count);
       if (count > 0 && count % 4 === 0 && !context.wrapped) pending = { count, targetId: card.id,
-        text: `[app] The child has tried ${card.english} ${count} times in a row without getting it right. Do not ask them to say it again now. Say the correct word naturally once in one sentence and, in that same turn, use show_card to move to another word; return to this word later or next sitting. Do not tell the child "先停一下" or "待会儿再练"; just show the next card.` };
+        text: `[app] The child has tried ${card.english} ${count} times in a row without getting it right. Do not ask them to say it again now. ${card.kind === 'word'
+          ? 'Say the correct word naturally once in one sentence and, in that same turn, use show_card to move to another word; return to this word later or next sitting.'
+          : 'Say the correct sentence naturally once and, in that same turn, use show_card to move to another card; return to this sentence later or next sitting.'} Do not tell the child "先停一下" or "待会儿再练"; just show the next card.` };
     },
     take(context) {
       const note = pending; pending = null;
-      if (!note || context.wrapped || (counts.get(note.targetId) ?? 0) < note.count || context.clearedCardIds.includes(note.targetId)) return null;
+      // Stale once the card left the screen (verdictCardId already follows a committed show_card) or the phase moved on.
+      if (!note || !context.interactive || context.wrapped || context.verdictCardId !== note.targetId
+        || (counts.get(note.targetId) ?? 0) < note.count || context.clearedCardIds.includes(note.targetId)) return null;
       return { kind: 'stuck', text: note.text, log: { count: note.count } };
     },
   };
 }
 
-/** Upper end of SITTING's "about 4-6 new words": past it the done note stops pushing new words. */
+/** SITTING's new words per sitting: past it the done note stops pushing new words. */
 const MAX_SITTING_WORDS = 6;
+/** Untried words this few are taught in the same sitting even past the quota, instead of a whole sitting for them. */
+const LAST_WORDS = 2;
 
-function doneRule(passedAtStart: ReadonlySet<string>): Rule {
+type SittingWords = ReturnType<typeof sittingWords>;
+/** Word cards answered this sitting before the time check. Words passed before the call (opening recalls) do not take quota. */
+function sittingWords(passedAtStart: ReadonlySet<string>) {
   const tried = new Set<string>();
+  const untried = (context: Context) => context.cards
+    .filter(card => card.kind === 'word' && !context.clearedCardIds.includes(card.id) && !tried.has(card.id)).map(card => card.id);
+  const quotaLeft = () => Array.from(tried).filter(id => !passedAtStart.has(id)).length < MAX_SITTING_WORDS;
+  return {
+    tried, untried,
+    /** Untried words the teacher may still start: under the quota, or the course's last one or two words. */
+    teachable: (context: Context) => { const ids = untried(context); return quotaLeft() || ids.length <= LAST_WORDS ? ids : []; },
+    /** Past the quota, the last words of the course still taught this sitting; empty after the time check or outside the word lesson. */
+    extra: (context: Context) => {
+      if (!context.interactive || context.wrapped || quotaLeft()) return [];
+      const ids = untried(context);
+      return ids.length <= LAST_WORDS ? ids : [];
+    },
+  };
+}
+
+function doneRule(words: SittingWords): Rule {
+  const { tried } = words;
   const revisited = new Set<string>();
   let targetId = '';
   let shownId = '';
@@ -124,11 +149,11 @@ function doneRule(passedAtStart: ReadonlySet<string>): Rule {
       // On an unpassed word, 3 in a row are usually echoes: the echo note asks for recall on this card, so done waits for 6.
       if (note.card.kind === 'word' && !context.clearedCardIds.includes(note.card.id) && note.count % 6 !== 0) return null;
       const remaining = context.cards.filter(card => card.kind === 'word' && !context.clearedCardIds.includes(card.id)).map(card => card.id);
-      const untried = remaining.filter(id => !tried.has(id));
+      const untried = words.untried(context);
+      const teachable = words.teachable(context);
       const retry = remaining.filter(id => tried.has(id) && id !== note.card.id && !revisited.has(id));
-      const newWordsTried = Array.from(tried).filter(id => !passedAtStart.has(id)).length;
-      const next = untried.length > 0 && newWordsTried < MAX_SITTING_WORDS
-        ? `Next turn, use show_card for one of these unpassed words not tried this sitting and teach it: ${JSON.stringify(untried)}.`
+      const next = teachable.length > 0
+        ? `Next turn, use show_card for one of these unpassed words not tried this sitting and teach it: ${JSON.stringify(teachable)}.`
         : retry.length > 0
           ? `Next turn, use show_card to go back once to one of these words set aside earlier: ${JSON.stringify(retry)}, with a different kind of help than before; use play_sound only if its ID is eligible in State.`
           : untried.length === 0
@@ -140,7 +165,11 @@ function doneRule(passedAtStart: ReadonlySet<string>): Rule {
   };
 }
 
-/** Send order is part of the provider-visible contract. */
-export function createAppNoteRules(clearedCardIds: readonly string[]): Rule[] {
-  return [verdictRule(), mismatchRule(), echoRule(), stuckRule(), doneRule(new Set(clearedCardIds))];
+/**
+ * `rules`: send order is part of the provider-visible contract. `extraWords`: the course's last words past the quota, for [app] State,
+ * so they are taught even when no card is answered correctly three times in a row.
+ */
+export function createAppNotes(clearedCardIds: readonly string[]): { rules: Rule[]; extraWords(context: Context): string[] } {
+  const words = sittingWords(new Set(clearedCardIds));
+  return { rules: [verdictRule(), mismatchRule(), echoRule(), stuckRule(), doneRule(words)], extraWords: words.extra };
 }
