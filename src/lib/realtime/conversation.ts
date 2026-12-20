@@ -140,7 +140,7 @@ export class NaturalConversation {
   private assessmentWaitMs: number;
   private lastState = '';
   // App notes share syncState's between-response boundary; rule order is verdict, mismatch, echo, stuck, done.
-  private noteRules = createAppNoteRules();
+  private readonly noteRules;
   // Sitting clock: unpaused milliseconds so far, the start of the running stretch, and the next milestone timer.
   private sitting = { elapsed: 0, since: null as number | null, timer: null as ReturnType<typeof setTimeout> | null, wrapped: false, ended: false, started: false };
   private playing = false;
@@ -155,6 +155,7 @@ export class NaturalConversation {
   // Auto mode only: countdown to the next nudge while the teacher is idle and the child silent; `nudges` counts those in a row.
   private silence: { timer: ReturnType<typeof setTimeout> | null; nudges: number } = { timer: null, nudges: 0 };
   constructor(private session: Session, private port: ConversationPort, private timing = SITTING, options: { manualTurn?: boolean; game?: boolean; silence?: typeof SILENCE; assessmentWaitMs?: number } = {}) {
+    this.noteRules = createAppNoteRules(session.memory.clearedCardIds);
     this.manual = Boolean(options.manualTurn); this.game = Boolean(options.game); this.silenceTiming = options.silence ?? SILENCE;
     this.assessmentWaitMs = options.assessmentWaitMs ?? END_ASSESSMENT_WAIT_MS;
   }

@@ -1183,6 +1183,20 @@ describe('repeated correct card reminders', () => {
     sentence();
     expect(doneNotes()).toEqual([head('This is an apple.') + practiceText + tail]);
   });
+  it('excludes three opening recalls from the quota after four new words', () => {
+    conversation.close();
+    session.memory.clearedCardIds = ['apple', 'milk', 'water', 'banana', 'egg', 'juice'];
+    conversation = new NaturalConversation(session, {
+      send: event => sent.push(event), publish: receipt => published.push(receipt), sittingEnded: () => {},
+    });
+    teacherSpoke();
+    for (const id of ['apple', 'milk', 'water', 'bread', 'rice', 'cake', 'cheese']) {
+      show(id); attempt(id, id === 'water' ? 'wrong' : 'correct', id !== 'water');
+      expect(attempts(id)).toBe(1);
+    }
+    attempt('cheese2'); attempt('cheese3');
+    expect(doneNotes()).toEqual([head('cheese') + untriedText(['carrot', 'chicken']) + tail]);
+  });
   it('D: after 6 words with nothing to return to, asks for a different card instead of new words', () => {
     const six = ['apple', 'banana', 'bread', 'milk', 'egg', 'rice'];
     for (let round = 0; round < 2; round++) for (const id of six) { show(id); attempt(`${id}${round}`, 'wrong'); }

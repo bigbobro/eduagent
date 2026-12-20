@@ -88,7 +88,7 @@ function stuckRule(): Rule {
 /** Upper end of SITTING's "about 4-6 new words": past it the done note stops pushing new words. */
 const MAX_SITTING_WORDS = 6;
 
-function doneRule(): Rule {
+function doneRule(passedAtStart: ReadonlySet<string>): Rule {
   const tried = new Set<string>();
   const revisited = new Set<string>();
   let targetId = '';
@@ -126,7 +126,8 @@ function doneRule(): Rule {
       const remaining = context.cards.filter(card => card.kind === 'word' && !context.clearedCardIds.includes(card.id)).map(card => card.id);
       const untried = remaining.filter(id => !tried.has(id));
       const retry = remaining.filter(id => tried.has(id) && id !== note.card.id && !revisited.has(id));
-      const next = untried.length > 0 && tried.size < MAX_SITTING_WORDS
+      const newWordsTried = Array.from(tried).filter(id => !passedAtStart.has(id)).length;
+      const next = untried.length > 0 && newWordsTried < MAX_SITTING_WORDS
         ? `Next turn, use show_card for one of these unpassed words not tried this sitting and teach it: ${JSON.stringify(untried)}.`
         : retry.length > 0
           ? `Next turn, use show_card to go back once to one of these words set aside earlier: ${JSON.stringify(retry)}, with a different kind of help than before; use play_sound only if its ID is eligible in State.`
@@ -140,6 +141,6 @@ function doneRule(): Rule {
 }
 
 /** Send order is part of the provider-visible contract. */
-export function createAppNoteRules(): Rule[] {
-  return [verdictRule(), mismatchRule(), echoRule(), stuckRule(), doneRule()];
+export function createAppNoteRules(clearedCardIds: readonly string[]): Rule[] {
+  return [verdictRule(), mismatchRule(), echoRule(), stuckRule(), doneRule(new Set(clearedCardIds))];
 }
