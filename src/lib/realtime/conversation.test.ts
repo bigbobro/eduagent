@@ -804,6 +804,10 @@ describe('sitting timing', () => {
     expect(notes[0]).toContain('[app] Time check'); expect(notes[0]).toContain('WORD BATTLE');
     expect(notes[0]).toContain('without saying the English word yourself'); expect(notes[0]).toContain('call end_sitting');
     expect(notes[0]).toContain('in that same turn put the first');
+    expect(notes[0]).toContain('one at a time, card first: put that word on the screen with show_card');
+    expect(notes[0]).toContain('and ask for it only after its result');
+    expect(notes[0]).toContain('Never ask for a word whose card is not on the screen yet.');
+    expect(notes[0]).toContain('do not say it yourself (no "打中了", "拿回来了", "赢回来了")');
     expect(notes[0]).not.toContain('already switched');
     expect(wrapUps).toBe(0); expect(creates()).toHaveLength(0); expect(sittingEnds).toBe(0);
     speech('before-battle'); assessed('before-battle');
@@ -1361,6 +1365,7 @@ describe('experimental manual-turn mode (server VAD off)', () => {
     expect(game).toContain(GAME_RULES);
     expect(game).toContain('lands as a bigger spell');
     expect(game).toContain('The battle comes only at the end');
+    expect(game).toContain('never announce a hit or a win yourself (no "打中了", "拿回来了", "赢回来了")');
     expect(game.startsWith(text(new NaturalConversation(session, port)))).toBe(true); // appended, the rest is untouched
   });
   it('uses medium provider VAD in auto mode and turns it off in manual mode', () => {
