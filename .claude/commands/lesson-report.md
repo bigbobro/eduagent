@@ -35,7 +35,11 @@ Realtime 课还输出以下字段,不要把 `session.interactionCount` 当作孩
 
 - `englishLeading`：老师带文字的发言，第一个中文字前有至少 4 个英文单词的条数；全英文发言满足词数时也计入。`englishOnly`：没有中文字的发言条数。都不计告别和评估行。
 - `repeatedShowCard`：相邻换卡回应展示同一卡的次数，中间有带文字的回应或其他工具则断开；静默空回应和评估行不打断。旧记录无卡片 id、含未知卡或没有可识别换卡时为 `null`，不能当作没有重复。
-- `praiseMismatch` / `correctionMismatch`：已保存作答的判定与该作答第一条完整回话相反的次数，轮次见 `praiseMismatchTurns` / `correctionMismatchTurns`，对应 `interactions[].n`。去掉满足 4 词规则的句首英文后，非 correct 却以“对”“很好”“太棒”开头算前者；correct 却以“差一点”“不是”“很接近”开头算后者。缺评估结果的旧作答不臆测；没有评估行时仍可读作答内保存的判定。
+- `praiseMismatch` / `correctionMismatch` 对照已保存作答的判定与第一条完整回话，轮次见 `praiseMismatchTurns` / `correctionMismatchTurns`，对应 `interactions[].n`。先去掉满足 4 词规则的句首英文。缺判定的作答不计。
+  - `praiseMismatch` 统计 close 或 wrong 却以“对”“很好”“太棒”开头的回话。排除“对，你是在说／试着说”。若 close 作答正是老师要求说的词首片段，也不计。看两次作答保存之间最后一条完成的老师发言，含换卡续答，跳过本次回话。缺少发言记录时仅参考同卡上一轮回话。问整词只答半个仍计。
+  - `correctionMismatch` 统计 correct 却以“差一点”“不是”“很接近”开头的回话，允许前置“好”“嗯”，也识别过程播报后另起一句的“差一点”“很接近”。
+- `selfNarration` 按老师发言统计过程播报，如“我听到了”“我先听一下”“我来想想”“我来切换”“我先……然后……”“我来帮你……然后……”。同条只计一次，排除评估和告别。普通教学邀请如“我们来说一遍”不计。
+- `eval.agentBehavior.prematureClosingTurns` 列出目标词未全部过关时出现收尾话术的作答轮次，次数见 `prematureClosingCount`。包含句末“先停在这里”和“下次可以继续”。“先停在这里，给你一个小小记忆挑战”不触发前者。
 - `stoppingTalk`：包含“先停”“待会儿”“等会儿”“下次我们”，且同一回应没有 show_card 的老师发言数，告别不计。
 - `firstCues`：每张词卡首次 show_card 之后第一条带文字的老师发言是否含目标英文词，列表为 `{ cardId, modelled }`。出卡同一回应工具前的话不算新卡示范，未留存后续发言时为 false；对照本次哪些是新词判断 06 是否生效，不用它推断儿童发音。
 

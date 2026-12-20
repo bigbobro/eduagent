@@ -80,6 +80,9 @@ function errorCode(error: unknown, fallback: string): string { return error inst
  */
 export class NaturalConversation {
   private presented: BoundTarget | null = null;
+  // Tool output reaches the teacher before the browser acknowledges the card.
+  // Keep speech binding on presented, but don't send verdicts for the outgoing card.
+  private pendingCardId: string | null = null;
   private soundedCards = new Set<string>();
   // Track the rendition until the browser reports the next target. Same-card reveals need no new presented event.
   private soundQuizRevisions = new Map<string, number>();
@@ -137,7 +140,7 @@ export class NaturalConversation {
   private assessmentWaitMs: number;
   private lastState = '';
   // App notes share syncState's between-response boundary; rule order is verdict, mismatch, echo, stuck, done.
-  private noteRules = createAppNoteRules();
+  private readonly noteRules;
   // Sitting clock: unpaused milliseconds so far, the start of the running stretch, and the next milestone timer.
   private sitting = { elapsed: 0, since: null as number | null, timer: null as ReturnType<typeof setTimeout> | null, wrapped: false, ended: false, started: false };
   private playing = false;
@@ -152,6 +155,7 @@ export class NaturalConversation {
   // Auto mode only: countdown to the next nudge while the teacher is idle and the child silent; `nudges` counts those in a row.
   private silence: { timer: ReturnType<typeof setTimeout> | null; nudges: number } = { timer: null, nudges: 0 };
   constructor(private session: Session, private port: ConversationPort, private timing = SITTING, options: { manualTurn?: boolean; game?: boolean; silence?: typeof SILENCE; assessmentWaitMs?: number } = {}) {
+    this.noteRules = createAppNoteRules(session.memory.clearedCardIds);
     this.manual = Boolean(options.manualTurn); this.game = Boolean(options.game); this.silenceTiming = options.silence ?? SILENCE;
     this.assessmentWaitMs = options.assessmentWaitMs ?? END_ASSESSMENT_WAIT_MS;
   }
@@ -284,6 +288,7 @@ export class NaturalConversation {
     const phase = this.session.currentPhase;
     if (target.kind === 'card' && !(this.card(target.id) && ['intro', 'interactive'].includes(phase))) throw new Error('INVALID_TARGET');
     if (target.kind === 'quiz' && !(phase === 'reinforcement' && this.quiz(target.id))) throw new Error('INVALID_TARGET');
+    if (this.pendingCardId === target.id) this.pendingCardId = null;
     if (this.presented?.kind === target.kind && this.presented.id === target.id) return;
     this.presented = target;
     for (const rule of this.noteRules) rule.presented?.(target.id);
@@ -577,6 +582,7 @@ export class NaturalConversation {
         if (quiz && !attempts) throw new Error('SOUND_NOT_TAUGHT');
 
         const receipt = showCard(this.session, card_id);
+        this.pendingCardId = this.presented?.id === card_id ? null : card_id;
         this.cuePending = false; this.updateCueTimer();
         if (hasSound && !this.sitting.wrapped && (quiz || !this.soundedCards.has(card_id))) {
           receipt.cue = quiz ? 'sound-quiz' : 'sound';
@@ -800,7 +806,8 @@ export class NaturalConversation {
     this.port.send({ type: 'conversation.item.create', item: { type: 'message', role: 'system', content: [{ type: 'input_text', text }] } });
   }
   private noteContext() {
-    return { wrapped: this.sitting.wrapped, interactive: this.session.currentPhase === 'interactive' && !this.sitting.ended,
+    return { verdictCardId: this.session.currentPhase === 'interactive' ? this.pendingCardId ?? this.presented?.id : undefined,
+      wrapped: this.sitting.wrapped, interactive: this.session.currentPhase === 'interactive' && !this.sitting.ended,
       clearedCardIds: this.session.memory.clearedCardIds, cards: this.session.course.cards };
   }
   private card(id: string) { return this.session.course.cards.find((card) => card.id === id); }

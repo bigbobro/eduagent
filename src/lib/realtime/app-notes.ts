@@ -2,7 +2,7 @@ import type { WordCard } from '@/types/course';
 import type { assessorReportSchema } from '@/lib/realtime-protocol';
 
 type Report = ReturnType<typeof assessorReportSchema.parse>;
-type Context = { wrapped: boolean; clearedCardIds: string[]; interactive: boolean; cards: readonly WordCard[] };
+type Context = { verdictCardId: string | undefined; wrapped: boolean; clearedCardIds: string[]; interactive: boolean; cards: readonly WordCard[] };
 type Note = { kind: 'verdict' | 'mismatch' | 'echo' | 'stuck' | 'done'; text: string; log: { result: Report['result'] } | { count: number } };
 
 type Pending = { text: string; count: number; targetId: string };
@@ -14,17 +14,17 @@ interface Rule {
 }
 
 function verdictRule(): Rule {
-  let pending: { text: string; result: Report['result'] } | null = null;
+  let pending: { targetId: string; text: string; result: Report['result'] } | null = null;
   return {
     report(card, report) {
       const heard = JSON.stringify(report.heard.slice(0, 80));
-      pending = { result: report.result, text: report.result === 'not_attempt'
+      pending = { targetId: card.id, result: report.result, text: report.result === 'not_attempt'
         ? `[app] Heard: the child's last message was not a try at the screen card ${card.english} (heard ${heard}).`
         : `[app] Heard: on the card ${card.english} the app judged the child's last answer as ${report.result} (heard ${heard}).` };
     },
-    take() {
+    take({ verdictCardId }) {
       const note = pending; pending = null;
-      return note ? { kind: 'verdict', text: note.text, log: { result: note.result } } : null;
+      return note && note.targetId === verdictCardId ? { kind: 'verdict', text: note.text, log: { result: note.result } } : null;
     },
   };
 }
@@ -88,7 +88,7 @@ function stuckRule(): Rule {
 /** Upper end of SITTING's "about 4-6 new words": past it the done note stops pushing new words. */
 const MAX_SITTING_WORDS = 6;
 
-function doneRule(): Rule {
+function doneRule(passedAtStart: ReadonlySet<string>): Rule {
   const tried = new Set<string>();
   const revisited = new Set<string>();
   let targetId = '';
@@ -126,7 +126,8 @@ function doneRule(): Rule {
       const remaining = context.cards.filter(card => card.kind === 'word' && !context.clearedCardIds.includes(card.id)).map(card => card.id);
       const untried = remaining.filter(id => !tried.has(id));
       const retry = remaining.filter(id => tried.has(id) && id !== note.card.id && !revisited.has(id));
-      const next = untried.length > 0 && tried.size < MAX_SITTING_WORDS
+      const newWordsTried = Array.from(tried).filter(id => !passedAtStart.has(id)).length;
+      const next = untried.length > 0 && newWordsTried < MAX_SITTING_WORDS
         ? `Next turn, use show_card for one of these unpassed words not tried this sitting and teach it: ${JSON.stringify(untried)}.`
         : retry.length > 0
           ? `Next turn, use show_card to go back once to one of these words set aside earlier: ${JSON.stringify(retry)}, with a different kind of help than before; use play_sound only if its ID is eligible in State.`
@@ -140,6 +141,6 @@ function doneRule(): Rule {
 }
 
 /** Send order is part of the provider-visible contract. */
-export function createAppNoteRules(): Rule[] {
-  return [verdictRule(), mismatchRule(), echoRule(), stuckRule(), doneRule()];
+export function createAppNoteRules(clearedCardIds: readonly string[]): Rule[] {
+  return [verdictRule(), mismatchRule(), echoRule(), stuckRule(), doneRule(new Set(clearedCardIds))];
 }
