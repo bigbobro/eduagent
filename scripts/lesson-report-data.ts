@@ -457,19 +457,22 @@ function shownCards(tools: string): string[] {
     return id && id !== '?' ? [id] : [];
   });
 }
-const SELF_NARRATION = /我听到了|我(?:先|来)?听一下|我(?:先|来)?想一?想/;
+const SELF_NARRATION = /我听到了|我(?:先|来)?听一下|我(?:先|来)?想一?想|我来切换|我(?:先|来帮你|帮你)[^。！？]*然后|我给你[^。！？]*帮助/;
 
-function promptedFragment(cue: string, heard: string): boolean {
+function promptedFragment(cue: string, heard: string, word: string): boolean {
   const fragment = heard.trim().toLowerCase().replace(/[.。!?！？，,]+$/, '');
-  if (!/^[a-z]+$/.test(fragment)) return false;
+  if (!/^[a-z]+$/.test(fragment) || !word.startsWith(fragment) || word === fragment) return false;
   // Require the cue to ask for this exact part. A short answer alone can still be a mistake.
-  const requested = cue.match(/(?:开头|前半(?:个词|部分)?|第一个音(?:节)?|只(?:说|读|跟读))[^a-z。！？]*([a-z]+)[。！？.!?\s]*$/i);
+  const requested = cue.match(/(?:开头|前半(?:个词|部分)?|第一个音(?:节)?|只(?:要|需要)?(?:说|读|跟读)|听我说|(?:跟我|先)(?:说|读))[^a-z。！？]*([a-z]+)[。！？.!?\s]*$/i);
   return requested?.[1].toLowerCase() === fragment;
 }
 
 function buildTurnQuality(responses: ResponseRow[], interactions: ReportData['interactions'], modelCalls: ModelCallsRow[], wordCards: CourseWord[]): TurnQuality {
   const teacher = responses.filter((row) => row.kind !== 'assess' && row.kind !== 'goodbye');
   const spoken = teacher.filter((row) => row.text.trim());
+  // A tool follow-up can contain the cue even when the previous saved answer was on another card.
+  const cues = spoken.filter(row => row.status === 'completed');
+  let cueIndex = 0;
   const praiseMismatchTurns: number[] = [];
   const correctionMismatchTurns: number[] = [];
   interactions.forEach((row, i) => {
@@ -477,9 +480,15 @@ function buildTurnQuality(responses: ResponseRow[], interactions: ReportData['in
     if (!result || !['correct', 'close', 'wrong'].includes(result)) return;
     const reply = stripEnglishLead(row.ai).trim();
     const target = modelCalls[i].assessment?.target_id;
-    const fragment = result === 'close' && target && target === modelCalls[i - 1]?.assessment?.target_id
-      && promptedFragment(interactions[i - 1].ai, row.user);
-    if (result !== 'correct' && !fragment && /^(对|很好|太棒)/.test(reply) && !/^对[，,。\s]*你是在说/.test(reply)) {
+    while (cueIndex < cues.length && cues[cueIndex].ts < row.ts) cueIndex++;
+    const previous = interactions[i - 1];
+    // The reply may finish before the out-of-band assessment saves the interaction.
+    const cue = cues[cueIndex - (cues[cueIndex - 1]?.text === row.ai ? 2 : 1)];
+    const sameCard = target && target === modelCalls[i - 1]?.assessment?.target_id;
+    const prompt = cue && (!previous || cue.ts > previous.ts) ? cue.text : (sameCard ? previous.ai : '');
+    const word = wordCards.find(card => card.id === target)?.english ?? target ?? '';
+    const fragment = result === 'close' && promptedFragment(prompt, row.user, word);
+    if (result !== 'correct' && !fragment && /^(对|很好|太棒)/.test(reply) && !/^对[，,。\s]*你是在(?:试着)?说/.test(reply)) {
       praiseMismatchTurns.push(row.n);
     }
     const correction = reply.replace(/^(?:好|嗯)[，,。\s]*/, '');

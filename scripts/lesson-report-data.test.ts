@@ -924,12 +924,62 @@ describe('buildReport — Realtime diagnostics', () => {
     expect(r.turnQuality?.praiseMismatchTurns).toEqual([3, 5]);
   });
 
-  it.each([['violin', 'vi'], ['music', 'mu']])('recognizes a requested syllable of %s', async (target_id, part) => {
+  it('recognizes 你只要说 vi as a request for the first syllable', async () => {
     const r = await qualityReport([], [
-      { user: target_id, ai: `先只说 ${part}。`, modelCalls: { assessment: { target_id, result: 'close' } } },
-      { user: part, ai: '很好！', modelCalls: { assessment: { target_id, result: 'close' } } },
+      { user: 'vai o la', ai: '听我说：vi。你只要说 vi。', modelCalls: { assessment: { target_id: 'violin', result: 'close' } } },
+      { user: 'vi', ai: '很好！', modelCalls: { assessment: { target_id: 'violin', result: 'close' } } },
     ]);
-    expect(r.turnQuality?.praiseMismatch).toBe(0);
+    expect(r.turnQuality?.praiseMismatchTurns).toEqual([]);
+  });
+
+  it('uses the follow-up after bell for mu without carrying it into a later whole-word question', async () => {
+    // Reconstruct the timing of the music follow-up using the documented violin cue pattern.
+    const r = await qualityReport([
+      { tools: 'show_card(music)' },
+      { kind: 'followup', text: '你只要说 mu。' },
+      { kind: 'assess', text: 'mu' },
+      { text: '很好！现在说整个词。' },
+      { status: 'cancelled', text: '你只要说 mu。' },
+      { text: '你只要说 mu。' },
+    ], [
+      { user: 'bell', ai: '', modelCalls: { assessment: { target_id: 'bell', result: 'correct' } } },
+      { user: 'mu', ts: '2026-11-15T00:00:02.500Z', ai: '很好！现在说整个词。', modelCalls: { assessment: { target_id: 'music', result: 'close' } } },
+      { user: 'mu', ts: '2026-11-15T00:00:04.500Z', ai: '很好，你已经会说了。', modelCalls: { assessment: { target_id: 'music', result: 'close' } } },
+    ]);
+    expect(r.turnQuality?.praiseMismatchTurns).toEqual([3]);
+  });
+
+  it('keeps the cue when the teacher reply is saved before the assessment', async () => {
+    const r = await qualityReport([
+      { kind: 'followup', text: '听我说：vi。你只要说 vi。' },
+      { text: '很好！' },
+      { text: '听我说：music。' },
+    ], [
+      { user: 'vi', ts: '2026-11-15T00:00:01.500Z', ai: '很好！', modelCalls: { assessment: { target_id: 'violin', result: 'close' } } },
+      { user: 'music', ts: '2026-11-15T00:00:03.000Z', ai: '对！', modelCalls: { assessment: { target_id: 'music', result: 'close' } } },
+    ]);
+    expect(r.turnQuality?.praiseMismatchTurns).toEqual([2]);
+  });
+
+  it('excludes acknowledgement of an attempted meaning from praise', async () => {
+    const r = await qualityReport([], [
+      { user: 'miozack', ai: '对，你是在试着说音乐这个词', modelCalls: { assessment: { target_id: 'music', result: 'close' } } },
+    ]);
+    expect(r.turnQuality?.praiseMismatchTurns).toEqual([]);
+  });
+
+  it('counts process descriptions but not ordinary teaching instructions', async () => {
+    const r = await qualityReport([
+      { text: '这个词我先给你一个完整示范，然后我们换一个新的乐器来玩' },
+      { text: '我来切换到下一个卡片' },
+      { text: '好，我给你一个更简单的帮助，我们再试一次。' },
+      { text: '好，我帮你把这个句子再扶稳一点，然后听你下一次的版本' },
+      { text: '好，这次我来帮你听清楚一点，然后我们再试一次' },
+      { text: '好，我来帮你把这个句子说得更稳一点，然后我们就停在这里' },
+      { text: '我们来说一遍' }, { text: '我们换个词轻松一下' },
+      { text: '差一点点，是 music。听我说：music。你可以再轻轻说一次' },
+    ]);
+    expect(r.turnQuality?.selfNarration).toBe(6);
   });
 
   it('finds a correction after a process announcement', async () => {
