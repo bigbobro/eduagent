@@ -68,6 +68,7 @@ export interface TurnQuality {
   praiseMismatchTurns: number[];
   correctionMismatch: number;
   correctionMismatchTurns: number[];
+  selfNarration: number;
   stoppingTalk: number;
   firstCues: Array<{ cardId: string; modelled: boolean }>;
 }
@@ -456,6 +457,16 @@ function shownCards(tools: string): string[] {
     return id && id !== '?' ? [id] : [];
   });
 }
+const SELF_NARRATION = /我听到了|我(?:先|来)?听一下|我(?:先|来)?想一?想/;
+
+function promptedFragment(cue: string, heard: string): boolean {
+  const fragment = heard.trim().toLowerCase().replace(/[.。!?！？，,]+$/, '');
+  if (!/^[a-z]+$/.test(fragment)) return false;
+  // Require the cue to ask for this exact part. A short answer alone can still be a mistake.
+  const requested = cue.match(/(?:开头|前半(?:个词|部分)?|第一个音(?:节)?|只(?:说|读|跟读))[^a-z。！？]*([a-z]+)[。！？.!?\s]*$/i);
+  return requested?.[1].toLowerCase() === fragment;
+}
+
 function buildTurnQuality(responses: ResponseRow[], interactions: ReportData['interactions'], modelCalls: ModelCallsRow[], wordCards: CourseWord[]): TurnQuality {
   const teacher = responses.filter((row) => row.kind !== 'assess' && row.kind !== 'goodbye');
   const spoken = teacher.filter((row) => row.text.trim());
@@ -465,8 +476,17 @@ function buildTurnQuality(responses: ResponseRow[], interactions: ReportData['in
     const result = modelCalls[i].assessment?.result;
     if (!result || !['correct', 'close', 'wrong'].includes(result)) return;
     const reply = stripEnglishLead(row.ai).trim();
-    if (result !== 'correct' && /^(对|很好|太棒)/.test(reply)) praiseMismatchTurns.push(row.n);
-    if (result === 'correct' && /^(差一点|不是|很接近)/.test(reply)) correctionMismatchTurns.push(row.n);
+    const target = modelCalls[i].assessment?.target_id;
+    const fragment = result === 'close' && target && target === modelCalls[i - 1]?.assessment?.target_id
+      && promptedFragment(interactions[i - 1].ai, row.user);
+    if (result !== 'correct' && !fragment && /^(对|很好|太棒)/.test(reply) && !/^对[，,。\s]*你是在说/.test(reply)) {
+      praiseMismatchTurns.push(row.n);
+    }
+    const correction = reply.replace(/^(?:好|嗯)[，,。\s]*/, '');
+    if (result === 'correct' && (/^(差一点|不是|很接近)/.test(correction)
+      || (SELF_NARRATION.test(correction) && /[。！？]\s*(差一点|很接近)/.test(correction)))) {
+      correctionMismatchTurns.push(row.n);
+    }
   });
   let repeatedShowCard = 0;
   let previousCards: string[] = [];
@@ -504,6 +524,7 @@ function buildTurnQuality(responses: ResponseRow[], interactions: ReportData['in
     repeatedShowCard: !hasCardIds || missingCardIds ? null : repeatedShowCard,
     praiseMismatch: praiseMismatchTurns.length, praiseMismatchTurns,
     correctionMismatch: correctionMismatchTurns.length, correctionMismatchTurns,
+    selfNarration: spoken.filter(row => SELF_NARRATION.test(row.text)).length,
     stoppingTalk: spoken.filter((row) => /先停|待会儿|等会儿|下次我们/.test(row.text) && !row.tools.split(',').some((tool) => /^show_card(?:\(|$)/.test(tool))).length,
     firstCues,
   };
@@ -1054,7 +1075,8 @@ function getLastWordShowCardId(
 
 function containsClosingPhrase(speech: string): boolean {
   return [
-    /下次再来/,
+    /下次再来|下次可以继续/,
+    /先停在这里(?:[。！？.!?]|$)/,
     /下次我们/,
     /今天我们一起/,
     /今天.*学了/,

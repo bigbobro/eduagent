@@ -904,6 +904,53 @@ describe('buildReport — Realtime diagnostics', () => {
     expect(one.eval.nextIterationSignals.map((signal) => signal.key)).not.toContain('praise_mismatch');
   });
 
+  it('flags early stops and next-sitting promises independently', async () => {
+    const r = await qualityReport([], [
+      { user: 'cheese', ai: '对，就是 I like cheese。我们先停在这里。' },
+      { user: 'cheese', ai: '下次可以继续学新的食物，比如胡萝卜或者鸡肉，再一起练习句子。' },
+      { user: 'bell', ai: '我们先停在这里，给你一个小小记忆挑战。' },
+    ]);
+    expect(r.eval.agentBehavior.prematureClosingTurns).toEqual([1, 2]);
+  });
+
+  it('distinguishes prompted fragments and meaning acknowledgements from praise', async () => {
+    const r = await qualityReport([], [
+      { user: 'water', ai: '想想它的开头是 wa', modelCalls: { assessment: { target_id: 'water', result: 'correct' } } },
+      { user: 'wa', ai: '对，wa。现在说整个词。', modelCalls: { assessment: { target_id: 'water', result: 'close' } } },
+      { user: 'wa', ai: '对，就是 water。', modelCalls: { assessment: { target_id: 'water', result: 'close' } } },
+      { user: 'I like lit', ai: '对，你是在说你喜欢它', modelCalls: { assessment: { result: 'wrong' } } },
+      { user: 'preda', ai: '对，听起来很像 bread', modelCalls: { assessment: { result: 'close' } } },
+    ]);
+    expect(r.turnQuality?.praiseMismatchTurns).toEqual([3, 5]);
+  });
+
+  it.each([['violin', 'vi'], ['music', 'mu']])('recognizes a requested syllable of %s', async (target_id, part) => {
+    const r = await qualityReport([], [
+      { user: target_id, ai: `先只说 ${part}。`, modelCalls: { assessment: { target_id, result: 'close' } } },
+      { user: part, ai: '很好！', modelCalls: { assessment: { target_id, result: 'close' } } },
+    ]);
+    expect(r.turnQuality?.praiseMismatch).toBe(0);
+  });
+
+  it('finds a correction after a process announcement', async () => {
+    const r = await qualityReport([], [
+      { user: 'water', ai: '好，我听到了。我们再用一个提示帮你想起来。差一点。想想它的开头是 wa', modelCalls: { assessment: { result: 'correct' } } },
+    ]);
+    expect(r.turnQuality?.correctionMismatchTurns).toEqual([1]);
+  });
+
+  it('counts self narration once per teacher reply', async () => {
+    const r = await qualityReport([
+      { text: '好，我听到了。我们再用一个提示帮你想起来。' },
+      { text: '好，我先听一下你的说法，然后给你一个小提示。对，banana。我们看下一个。' },
+      { text: '嗯，我来想想怎么用简单的话回答你' },
+      { text: '好，我先想一想怎么帮你把这个词说得更清楚' },
+      { text: '我听到了。我来想想。' },
+      { text: '你听到了什么？' }, { kind: 'assess', text: '我听到了' }, { kind: 'goodbye', text: '我听到了' },
+    ]);
+    expect(r.turnQuality?.selfNarration).toBe(5);
+  });
+
   it('detects repeated show_card calls across silent and assessor responses but stops at intervening speech', async () => {
     const r = await qualityReport([
       { tools: 'show_card(apple)' }, { kind: 'assess', text: '{"result":"correct"}' }, { status: 'cancelled' },
@@ -941,7 +988,7 @@ describe('buildReport — Realtime diagnostics', () => {
 
   it('keeps unknown old card ids null and does not invent mismatches without assessment data', async () => {
     const r = await qualityReport([{ text: '你好。', tools: 'show_card' }, { tools: 'show_card' }], [{ user: 'fixture', ai: '对！' }]);
-    expect(r.turnQuality).toEqual({ englishLeading: 0, englishOnly: 0, repeatedShowCard: null, praiseMismatch: 0, praiseMismatchTurns: [], correctionMismatch: 0, correctionMismatchTurns: [], stoppingTalk: 0, firstCues: [] });
+    expect(r.turnQuality).toEqual({ englishLeading: 0, englishOnly: 0, repeatedShowCard: null, praiseMismatch: 0, praiseMismatchTurns: [], correctionMismatch: 0, correctionMismatchTurns: [], selfNarration: 0, stoppingTalk: 0, firstCues: [] });
     const mixed = await qualityReport([{ tools: 'show_card(apple)' }, { tools: 'show_card(?)' }]);
     expect(mixed.turnQuality?.repeatedShowCard).toBeNull();
     expect(r.responseStats.assessments.total).toBe(0);
