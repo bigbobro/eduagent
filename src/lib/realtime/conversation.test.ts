@@ -591,6 +591,12 @@ describe('app assessment notes to the teacher', () => {
     conversation.setPresented({ kind: 'card', id: 'milk' });
     expect(states().at(-1)).toContain('This sitting teaches only 6 of them as new words;');
   });
+  it('lists self-narration among the phrases the teacher never says', () => {
+    const fixed = (conversation.sessionConfig('m') as { instructions: string }).instructions;
+    const section = fixed.slice(fixed.indexOf('NO BOOKKEEPING TALK:'), fixed.indexOf('SCREEN FIRST:'));
+    for (const phrase of ['"我听到了你的回答"', '"我先听一下你的说法，然后……"', '"我来想想怎么……"', '"我来帮你……，然后……"']) expect(section).toContain(phrase);
+    expect(section).toContain('respond directly to what the child said');
+  });
 });
 
 it('queues the completion goodbye once when the last repeat-after-me question is assessed correct', () => {
