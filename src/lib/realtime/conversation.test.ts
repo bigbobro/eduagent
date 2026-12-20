@@ -581,6 +581,16 @@ describe('app assessment notes to the teacher', () => {
     speech('try'); assessed('try', { mastered: false });
     expect(instructions()).toBe(fixed); expect(sent.some((event) => event.type === 'session.update')).toBe(false);
   });
+  it('sets 6 new words per sitting, leaves extra words to the app and never stops or offers a break unasked', () => {
+    const fixed = (conversation.sessionConfig('m') as { instructions: string }).instructions;
+    expect(fixed).toContain('teaches 6 new words (recalling words passed before does not count)');
+    expect(fixed).toContain('do not start another new word unless an [app] reminder asks you to');
+    expect(fixed).toContain('Before the app\'s time check, never tell the child the lesson is stopping (no "先停在这里", "下次继续").');
+    expect(fixed).toContain('Never suggest a break or ask whether they want to rest on your own.');
+    expect(fixed).not.toContain('4-6');
+    conversation.setPresented({ kind: 'card', id: 'milk' });
+    expect(states().at(-1)).toContain('This sitting teaches only 6 of them as new words;');
+  });
 });
 
 it('queues the completion goodbye once when the last repeat-after-me question is assessed correct', () => {
@@ -1199,6 +1209,20 @@ describe('repeated correct card reminders', () => {
   });
   it('D: after 6 words with nothing to return to, asks for a different card instead of new words', () => {
     const six = ['apple', 'banana', 'bread', 'milk', 'egg', 'rice'];
+    for (let round = 0; round < 2; round++) for (const id of six) { show(id); attempt(`${id}${round}`, 'wrong'); }
+    sentence();
+    expect(doneNotes()).toEqual([head('This is an apple.') + otherCardText + tail]);
+  });
+  it.each([[['water']], [['water', 'juice']]])('after 6 new words, still teaches the last untried words %j of the course', (left) => {
+    const six = ['apple', 'banana', 'bread', 'milk', 'egg', 'rice'];
+    onlyLeft(...six, ...left);
+    for (let round = 0; round < 2; round++) for (const id of six) { show(id); attempt(`${id}${round}`, 'wrong'); }
+    sentence();
+    expect(doneNotes()).toEqual([head('This is an apple.') + untriedText(left) + tail]);
+  });
+  it('after 6 new words with 3 untried words left in the course, stays at 6', () => {
+    const six = ['apple', 'banana', 'bread', 'milk', 'egg', 'rice'];
+    onlyLeft(...six, 'water', 'juice', 'cake');
     for (let round = 0; round < 2; round++) for (const id of six) { show(id); attempt(`${id}${round}`, 'wrong'); }
     sentence();
     expect(doneNotes()).toEqual([head('This is an apple.') + otherCardText + tail]);

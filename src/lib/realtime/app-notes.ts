@@ -85,8 +85,10 @@ function stuckRule(): Rule {
   };
 }
 
-/** Upper end of SITTING's "about 4-6 new words": past it the done note stops pushing new words. */
+/** SITTING's new words per sitting: past it the done note stops pushing new words. */
 const MAX_SITTING_WORDS = 6;
+/** Untried words this few are taught in the same sitting even past the quota, instead of a whole sitting for them. */
+const LAST_WORDS = 2;
 
 function doneRule(passedAtStart: ReadonlySet<string>): Rule {
   const tried = new Set<string>();
@@ -127,7 +129,7 @@ function doneRule(passedAtStart: ReadonlySet<string>): Rule {
       const untried = remaining.filter(id => !tried.has(id));
       const retry = remaining.filter(id => tried.has(id) && id !== note.card.id && !revisited.has(id));
       const newWordsTried = Array.from(tried).filter(id => !passedAtStart.has(id)).length;
-      const next = untried.length > 0 && newWordsTried < MAX_SITTING_WORDS
+      const next = untried.length > 0 && (newWordsTried < MAX_SITTING_WORDS || untried.length <= LAST_WORDS)
         ? `Next turn, use show_card for one of these unpassed words not tried this sitting and teach it: ${JSON.stringify(untried)}.`
         : retry.length > 0
           ? `Next turn, use show_card to go back once to one of these words set aside earlier: ${JSON.stringify(retry)}, with a different kind of help than before; use play_sound only if its ID is eligible in State.`
