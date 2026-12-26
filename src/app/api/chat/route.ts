@@ -5,7 +5,7 @@ import { streamUserInputToSSE } from '@/lib/agent/orchestrator';
 import { getCourseById } from '@/data/courses';
 import { getLearner } from '@/lib/db/learners';
 import { getCourseProgress } from '@/lib/db/queries';
-import { ensureInitialized } from '@/lib/init';
+import { ensureDatabaseInitialized } from '@/lib/init';
 import { isConfigured } from '@/lib/config';
 import { lessonRequestSchema, type LessonRequest, type ResumeInfo, type LessonAck } from '@/lib/lesson-protocol';
 import { InvalidCourseProgressError } from '@/lib/db/progress-snapshot';
@@ -18,7 +18,7 @@ export async function POST(req: NextRequest) {
     console.warn('[chat] 503 NOT_CONFIGURED');
     return NextResponse.json({ code: 'NOT_CONFIGURED', error: '还没有配置 API Key' }, { status: 503 });
   }
-  ensureInitialized();
+  ensureDatabaseInitialized();
   const parsed = lessonRequestSchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: 'Invalid lesson action' }, { status: 400 });
   const body = parsed.data;

@@ -16,9 +16,8 @@ export const assessorReportSchema = z.object({
   mastered: z.boolean(), next_action: z.enum(['retry', 'review', 'advance', 'skip']),
 });
 export const showCardSchema = z.object({ card_id: z.string().min(1) });
-export const startPracticeSchema = z.object({});
 /** What the browser actually rendered; speech is bound to it when the provider detects speech start. */
-export const presentedTargetSchema = z.object({ kind: z.enum(['card', 'quiz']), id: z.string().min(1).max(200) });
+const presentedTargetSchema = z.object({ kind: z.enum(['card', 'quiz']), id: z.string().min(1).max(200) });
 export type PresentedTarget = z.infer<typeof presentedTargetSchema>;
 
 const owner = { sessionId: z.string().min(1), learnerId: z.string().min(1) };
@@ -40,7 +39,7 @@ export const realtimeRequestSchema = z.discriminatedUnion('action', [
     z.object({ kind: z.literal('attempt') }), z.object({ kind: z.literal('request'), cardId: z.string().min(1) }), z.object({ kind: z.literal('chat') }),
   ]) }),
 ]);
-export type RealtimeRequest = z.infer<typeof realtimeRequestSchema>;
+type RealtimeRequest = z.infer<typeof realtimeRequestSchema>;
 export type MockUtterance = Extract<RealtimeRequest, { action: 'mock-speech' }>['utterance'];
 export const realtimeUsageSchema = z.object({
   total_tokens: z.number().int().nonnegative().optional(),
@@ -60,7 +59,7 @@ export const receiptSchema = z.object({
   cue: z.enum(['sound', 'sound-quiz']).optional(),
 });
 /** Provider events the browser uses for its conversation state. Mock transport forwards these over SSE. */
-export const providerEventSchema = z.object({
+const providerEventSchema = z.object({
   type: z.string().max(100), response_id: z.string().max(200).optional(), item_id: z.string().max(200).optional(), delta: z.string().max(20_000).optional(),
   response: z.object({ id: z.string().max(200), status: z.string().max(40).optional(), metadata: z.record(z.string(), z.string().max(200)).nullable().optional() }).optional(),
 });

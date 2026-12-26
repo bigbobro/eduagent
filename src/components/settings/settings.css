@@ -34,8 +34,6 @@
 .settings-row{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
 .settings-list{display:grid;gap:12px;margin:0;padding:0;list-style:none}
 .settings-learner{display:flex;align-items:center;gap:12px;min-height:56px;border-bottom:1px solid rgba(30,41,59,.08)}
-.settings-form{display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px}
-.settings-form label{display:grid;gap:8px;font-size:14px}
 .settings-confirm{display:grid;gap:12px;padding:16px;border-radius:16px}
 .settings-meter{height:6px;border-radius:6px;background:rgba(30,41,59,.08);overflow:hidden;flex:1;min-width:120px}
 .settings-meter span{display:block;height:100%;border-radius:inherit;background:#2DD4BF}

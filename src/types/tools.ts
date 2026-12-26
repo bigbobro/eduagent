@@ -1,8 +1,6 @@
-export interface ShowCardParams {
+interface ShowCardParams {
   card_id: string;
 }
-
-export type ToolName = 'show_card';
 
 export interface ToolAction {
   tool: 'show_card';

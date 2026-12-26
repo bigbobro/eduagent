@@ -1,5 +1,5 @@
 /** Natural Realtime classroom in a real page. Provider mode is explicit; --live spends real API tokens on a caller-owned test server. */
-import { chromium, _electron as electron, type Page } from 'playwright-core';
+import { chromium, _electron as electron } from 'playwright-core';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -8,7 +8,6 @@ import path from 'node:path';
 import { getCourseById } from '../src/data/courses';
 import { Database } from '../src/lib/db/sqlite';
 import type { Course } from '../src/types/course';
-const electronExecutable = createRequire(import.meta.url)('electron') as string;
 const args = process.argv.slice(2);
 function option(name: string, fallback: string) { const at = args.indexOf(name); return at < 0 ? fallback : args[at + 1]; }
 const base = option('--base', 'http://localhost:3018');
@@ -52,7 +51,7 @@ async function main() {
   const learner = await (await fetch(`${base}/api/learners`, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Realtime 自然对话验证' }) })).json();
   if (!learner.id) throw new Error('Could not create test child');
   if (args.includes('--resume-short')) seedShortResume(learner.id);
-  const desktop = args.includes('--electron-dev') ? await electron.launch({ executablePath: electronExecutable, args: ['desktop'], env: { ...process.env, EDUAGENT_DEV_URL: base, EDUAGENT_USER_DATA: mkdtempSync(path.join(tmpdir(), 'eduagent-realtime-electron-')), EDUAGENT_TEST: '1', EDUAGENT_TEST_MIC_STATUS: 'granted' } }) : null;
+  const desktop = args.includes('--electron-dev') ? await electron.launch({ executablePath: createRequire(import.meta.url)('electron') as string, args: ['desktop'], env: { ...process.env, EDUAGENT_DEV_URL: base, EDUAGENT_USER_DATA: mkdtempSync(path.join(tmpdir(), 'eduagent-realtime-electron-')), EDUAGENT_TEST: '1', EDUAGENT_TEST_MIC_STATUS: 'granted' } }) : null;
   const browser = desktop ? null : await chromium.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true,
     // Timer-driven fake audio sink: some hosts' real output device never advances automated AudioContext clocks.
     args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--disable-audio-output'] });
@@ -311,7 +310,6 @@ async function main() {
       await quiet('after attempt');
       // A cleared reply gets " …" appended to its subtitle; the model's own ellipses do not count.
       const marks = async () => (await page.locator('.p2-message:not(.p2-me)').allTextContents()).filter((text) => /\s…$/.test(text)).length;
-      const teacherLines = async () => page.locator('.p2-message:not(.p2-me)').count();
       // A request for slower speech is answered but never counted.
       const attemptsBefore = (await words()).attempts;
       await speak({ kind: 'chat' }, clip('slower', '慢一点好吗', 'Tingting'));

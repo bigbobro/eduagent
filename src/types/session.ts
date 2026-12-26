@@ -59,7 +59,7 @@ export interface LessonMemory {
 // LessonMemory.phase (the internal teaching micro-phase), NOT the course-level
 // intro/interactive/reinforcement/done phase — that one is stored as the separate
 // `course_progress.phase` column (see queries.ts upsertCourseProgress).
-export interface SerializedWordPerf {
+interface SerializedWordPerf {
   attempts: number;
   correct: number;
   lastAttempt: string; // ISO date string
@@ -136,14 +136,4 @@ export interface TokenUsage {
   asr: { requests: number; tokens: number };
   llm: { requests: number; inputTokens: number; outputTokens: number };
   tts: { requests: number; characters: number };
-}
-
-export interface LessonLog {
-  sessionId: string;
-  courseId: string;
-  startTime: Date;
-  endTime: Date;
-  interactionCount: number;
-  interactions: InteractionLog[];
-  tokenUsage: TokenUsage;
 }

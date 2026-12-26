@@ -2,13 +2,13 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { clearResumeMicrophone, markResumeMicrophone } from '@/lib/onboarding-entry';
-import { LLM_PROVIDERS, type LlmChannel, type LlmProviderId } from '@/lib/llm-providers';
+import type { LlmChannel } from '@/lib/llm-providers';
 import type { DoubaoAuthMode, RealtimeTurnMode, SettingsValues, VoiceField } from '@/lib/settings/types';
 
-export type { LlmChannel, LlmProviderId, VoiceField };
+export type { VoiceField };
 export interface CheckResult { ok: boolean; reason: string }
 export interface TestReport { realtime?: CheckResult; llm?: CheckResult; tts?: CheckResult; asr?: CheckResult }
-export interface SettingsResponse {
+interface SettingsResponse {
   mode: 'app' | 'web';
   configured: boolean;
   realtimeConfigured?: boolean;
@@ -22,7 +22,7 @@ const VOICE_DEFAULTS: Pick<SettingsValues, 'doubaoAsrResourceId' | 'doubaoTtsRes
   doubaoTtsResourceId: 'seed-tts-2.0',
 };
 
-export type VoiceDraft = Pick<SettingsValues, VoiceField | 'doubaoApiKey'> & {
+type VoiceDraft = Pick<SettingsValues, VoiceField | 'doubaoApiKey'> & {
   doubaoAuthMode: DoubaoAuthMode;
 };
 
@@ -245,8 +245,4 @@ export function useSettingsDraft(): SettingsDraft {
     runTest,
     save,
   };
-}
-
-export function providerLabel(provider: LlmProviderId): string {
-  return LLM_PROVIDERS[provider].label;
 }

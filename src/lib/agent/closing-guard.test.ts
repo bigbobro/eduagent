@@ -2,8 +2,7 @@
  * R4: closing guard — server-side override of LLM speech that mentions unlearned target words.
  *
  * We test the guard by mocking streamLLM to return a specific JSON response that
- * includes unlearned words, then asserting that the final SSE actions event carries
- * the overridden safe speech.
+ * includes unlearned words, then checking the committed speech and streamed output.
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { animalsCourse } from '@/data/courses/animals';
@@ -33,6 +32,12 @@ async function* asyncMakeStreamEvents(speech: string, actions: any[] = [], state
   } as StreamEvent;
 }
 
+async function commitTurn(sessionId: string, text: string) {
+  for await (const _ of streamUserInput(sessionId, text)) {
+    // Memory is committed only when the stream is consumed.
+  }
+}
+
 describe('R4: closing guard in streamUserInput', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -49,12 +54,8 @@ describe('R4: closing guard in streamUserInput', () => {
       { current_word: 'apple', phase: 'learning' }
     ));
 
-    const events: any[] = [];
-    for await (const ev of streamUserInput(session.id, 'apple')) {
-      events.push(ev);
-    }
+    await commitTurn(session.id, 'apple');
 
-    const actionsEv = events.find((e) => e.type === 'actions');
     // Check that the session memory speech is unchanged (no override)
     const lastInteraction = session.memory.messages[session.memory.messages.length - 1];
     expect(lastInteraction.content).toContain('apple');
@@ -73,10 +74,7 @@ describe('R4: closing guard in streamUserInput', () => {
       { current_word: '', phase: 'closing' }
     ));
 
-    const events: any[] = [];
-    for await (const ev of streamUserInput(session.id, '(结束)')) {
-      events.push(ev);
-    }
+    await commitTurn(session.id, '(结束)');
 
     // The committed speech in memory should be the safe template
     const lastInteraction = session.memory.messages[session.memory.messages.length - 1];
@@ -99,10 +97,7 @@ describe('R4: closing guard in streamUserInput', () => {
       { current_word: 'apple', phase: 'learning' }
     ));
 
-    const events: any[] = [];
-    for await (const ev of streamUserInput(session.id, 'apple')) {
-      events.push(ev);
-    }
+    await commitTurn(session.id, 'apple');
 
     const lastInteraction = session.memory.messages[session.memory.messages.length - 1];
     // speech should still contain apple (not replaced)
@@ -123,10 +118,7 @@ describe('R4: closing guard in streamUserInput', () => {
       { current_word: 'apple', phase: 'closing' }
     ));
 
-    const events: any[] = [];
-    for await (const ev of streamUserInput(session.id, '(结束)')) {
-      events.push(ev);
-    }
+    await commitTurn(session.id, '(结束)');
 
     const lastInteraction = session.memory.messages[session.memory.messages.length - 1];
     expect(lastInteraction.content).toContain('下次再来玩吧');
@@ -144,10 +136,7 @@ describe('R4: closing guard in streamUserInput', () => {
       { current_word: 'apple', phase: 'closing' }
     ));
 
-    const events: any[] = [];
-    for await (const ev of streamUserInput(session.id, '(结束)')) {
-      events.push(ev);
-    }
+    await commitTurn(session.id, '(结束)');
 
     const lastInteraction = session.memory.messages[session.memory.messages.length - 1];
     // banana is unlearned so the whole speech should be replaced

@@ -12,22 +12,15 @@ import {
   LLM_PROVIDERS,
   newChannel,
   type LlmChannel,
-  type LlmProviderId,
 } from '../llm-providers';
-import { canDeleteChannel } from './channels';
 import { VOICE_FIELDS, type RealtimeTurnMode, type SettingsValues, type VoiceField } from './types';
 
-export { canDeleteChannel };
-
-export type { LlmChannel, LlmProviderId, RealtimeTurnMode, SettingsValues, VoiceField };
-export { VOICE_FIELDS };
+export type { SettingsValues };
 
 /** 空文件用固定 id,这样还没保存过时,打码回传和「保留原值」也能对上同一条渠道。 */
-export const DEFAULT_CHANNEL_ID = 'default-llm';
+const DEFAULT_CHANNEL_ID = 'default-llm';
 /** 旧版顶层 llmApiKey/llmBaseUrl/llmModel 迁成的第一条渠道。id 固定,避免每次读取都换 id。 */
 export const LEGACY_CHANNEL_ID = 'legacy-llm';
-
-const VOICE_SECRET_FIELDS: readonly VoiceField[] = ['doubaoAppId', 'doubaoAccessKey'];
 
 const VOICE_ENV: Record<VoiceField, string> = {
   doubaoAppId: 'DOUBAO_APP_ID',
@@ -44,7 +37,7 @@ const LLM_ENV_NAMES = [
   'LLM_PROVIDER',
 ];
 
-export function defaultSettings(): SettingsValues {
+function defaultSettings(): SettingsValues {
   const channel = newChannel('siliconflow', DEFAULT_CHANNEL_ID);
   return {
     openaiApiKey: '',
@@ -64,7 +57,7 @@ export function defaultSettings(): SettingsValues {
 
 export const SETTINGS_DEFAULTS: SettingsValues = defaultSettings();
 
-export type SettingsMode = 'app' | 'web';
+type SettingsMode = 'app' | 'web';
 
 export function getSettingsMode(): SettingsMode {
   return process.env.EDUAGENT_APP === '1' ? 'app' : 'web';

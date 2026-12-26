@@ -1,4 +1,4 @@
-import { LessonMemory, Message, InterestSignal, WordPerf, LessonPhase, CardProgressState } from '@/types/session';
+import { LessonMemory, Message, LessonPhase, CardProgressState } from '@/types/session';
 import { AgentResponse, ToolAction } from '@/types/tools';
 import { Course, WordCard } from '@/types/course';
 import { createLogger } from '@/lib/logger';
