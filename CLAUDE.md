@@ -60,7 +60,7 @@
 - **密钥不出服务端。** 任何 `NEXT_PUBLIC_*` 前缀的豆包/LLM 密钥都是 PR review 一票否决。
 - **原有课堂 push-to-talk 单一交互。** 不做撤回、不区分长短按,不支持打断(老师说话时空格忽略)。Realtime 课堂是常开麦自然对话,不加按键;外放模式(默认开)下老师说话时不收音、不能插话,关闭后支持插话打断。
 - **TTS 长连复用 / ASR 按轮建连。** 详见 architecture.md。
-- **VOICE_MOCK=true** 让课堂走离线模拟。设置中的原有课堂连接测试和独立服务商探针有自己的调用路径，离线验证时使用本地替身或跳过独立探测。
+- **VOICE_MOCK=true** 让两种课堂走离线模拟。`POST /api/settings/test` 只有 `scope=realtime` 会直接返回离线结果。`channel`、`voice` 和 `all`（含省略 `scope`）仍可能连接真实服务。独立的服务商探针也可能外连，离线验证时使用本地替身或跳过这些探测。
 
 ## 课程内容生成规则
 
@@ -141,7 +141,7 @@ pnpm run dev           # tsx watch server.ts(自定义 server,支持 WS upgrade)
 - `src/lib/voice/**`(lesson-controller / phased-lesson-controller / asr-proxy / tts-proxy / doubao-codec)
 - `src/app/api/chat/route.ts`
 
-Realtime 课堂代码(`src/lib/realtime/**`、`src/lib/voice/realtime-classroom.ts`、`src/app/api/realtime/**`)改完必须跑 mock 整课:在隔离的 `VOICE_MOCK=true` server(临时 `DATABASE_PATH`)上执行 `pnpm exec tsx scripts/realtime-browser-smoke.ts --mock --full --base http://localhost:<port>`,通过才交付。用 `--out` 指定独立证据目录并检查 `results.json`。原有课堂和 Realtime 共用的改动需要两种课堂都通过。`--live` 会花真实 API 费用,只在用户同意时跑。
+Realtime 课堂代码(`src/lib/realtime/**`、`src/lib/voice/realtime-classroom.ts`、`src/app/api/realtime/**`)改完必须跑 mock 整课:在隔离的 `VOICE_MOCK=true` server(临时 `DATABASE_PATH`)上执行 `pnpm exec tsx scripts/realtime-browser-smoke.ts --mock --full --base http://localhost:<port>`,通过才交付。`--live` 会花真实 API 费用,只在用户同意时跑。
 
 **例外**(小修不强制,可手动触发):
 - UI / 课程数据 / 文档 / dev panel / log 日志改动
@@ -149,11 +149,17 @@ Realtime 课堂代码(`src/lib/realtime/**`、`src/lib/voice/realtime-classroom.
 - 这些边界以外的改动
 
 **操作**:
-1. 按 [README 离线开发与验证](README.md#离线开发与验证) 在空闲回环端口启动 `VOICE_MOCK=true` 服务，显式设置临时 `DATABASE_PATH`。两个课堂脚本都会创建档案。页面冒烟另起服务，先跑完它再启动课堂服务。
-2. 改完跑 `SMOKE_BASE=http://localhost:3018 pnpm smoke:lesson`（端口与测试服务一致）,看 stdout 的 pass/fail 行
+1. 改前确认 dev server 在 :3000 跑(我自己后台起就行,`pnpm dev > /tmp/x.log 2>&1 &`)
+2. 改完跑 `pnpm smoke:lesson`,看 stdout 的 pass/fail 行
 3. 任一断言 fail 就回去改,不交付。报告写到 `docs/lesson-reports/smoke-<ISO>.md`
 4. `smoke:lesson` 先用 Chrome 跑 UI push-to-talk 交互(按钮持按 + Space 持按必须保持 `recording`),再跑 `/api/chat` 文本驱动状态机。文本段还必须检查 teacher speech 与最后的 `show_card` 不冲突,防止"画面切到 bird,老师还让读 dog"。两段任一失败都不能交付。
 5. smoke 跑通 ≠ 全部 OK,主观体感仍要真人验,但 server-side 协议层 / 状态机 / token 这些不该让用户跑
+
+**推荐做法（不增加交付门槛）**
+
+- 两个课堂脚本都会创建档案。原有课堂也建议按 [README 离线开发与验证](README.md#离线开发与验证) 使用空闲回环端口、`VOICE_MOCK=true` 和临时 `DATABASE_PATH`。例如服务在 3018 时，用 `SMOKE_BASE=http://localhost:3018 pnpm smoke:lesson`。
+- 改动两种课堂共用的逻辑时，建议两种模式都测。必跑范围和例外仍按上面的触发条件判断。
+- Realtime 脚本默认打印证据目录，也可用 `--out` 指定目录。建议核对 `results.json` 中的错误、完成状态和麦克风释放情况。
 
 **不能拿 smoke 替换的**:TTS 音感、真实麦克风物理噪声 / ASR 识别质量、UI 动画顺滑、产品验收决策。这些继续走真人测。
 
