@@ -1,21 +1,18 @@
 # EduAgent - 儿童英语教学 Agent / Children's English Teaching Agent
 
-EduAgent 是支持 Mac 桌面版和本地浏览器开发的多模态儿童英语教学原型。它把浏览器端
-push-to-talk 交互、Next.js 自定义 server、豆包流式 ASR/TTS、OpenAI 兼容 LLM(当前为 SiliconFlow DeepSeek)
-和 SQLite 课堂日志串成一个可迭代的 teacher-agent 实验环境。
+EduAgent 是本地运行的儿童英语教学原型，支持 Mac 桌面版和浏览器开发。开课前可以选择按住说话的原有课堂，或通过 WebRTC 与 OpenAI Realtime 自然对话。两种课堂共用课程、孩子档案、学习记录和按孩子保存的断点。
 
-EduAgent is a Mac desktop and local-browser prototype for a multimodal English teaching agent
-for children. It combines browser push-to-talk interaction, a custom Next.js
-server, Doubao streaming ASR/TTS, an OpenAI-compatible LLM teacher loop (currently SiliconFlow DeepSeek), and SQLite lesson
-logs into one iteration-friendly teaching-agent workspace.
+EduAgent runs locally on macOS or in a desktop browser. Choose push-to-talk
+(Doubao speech services and an OpenAI-compatible text model) or natural
+conversation (OpenAI Realtime over WebRTC). Both modes share local profiles,
+lessons, SQLite records and checkpoints. This prototype has no user authentication.
+Keep the server on loopback. Voice and model requests leave the device in live mode.
 
-> 当前项目定位 / Current scope:
-> This is a local development prototype. It is not a hosted production service,
-> mobile app, multi-user platform, or hardened auth product.
+[安装 Mac 版](#给家长安装-mac-版) · [离线开发与验证](#离线开发与验证) · [架构](docs/architecture.md) · [English](#english)
 
 ## 界面截图 / Screenshots
 
-上课主界面(原有课堂) —— 词卡、右侧老师字幕、顶部学习进度,底部按住空格说话。
+原有课堂包含词卡、右侧老师字幕、顶部学习进度,底部按住空格说话。
 The teaching screen (original classroom): word card, teacher subtitles on the right,
 progress track at the top, and push-to-talk at the bottom.
 
@@ -27,7 +24,7 @@ progress track at the top, and push-to-talk at the bottom.
 | --- | --- |
 | ![选课页 / Course picker](docs/screenshots/01-home.png) | ![课前预告 / Lesson preview](docs/screenshots/02-lesson-preview.png) |
 
-学习记录 —— 近 13 周学习热力图、各课程掌握情况、最近几节课和需要多练的词。
+学习记录展示近 13 周学习热力图、各课程掌握情况、最近几节课和需要多练的词。
 Records: 13-week activity heatmap, per-course mastery, recent lessons, and words that need more practice.
 
 ![学习记录 / Records](docs/screenshots/04-journal.png)
@@ -40,35 +37,30 @@ Records: 13-week activity heatmap, per-course mastery, recent lessons, and words
 
 源码版本可在开课前选择模式，整堂课固定，不会在阶段间切换：
 
-- **原有课堂（默认）**：豆包 ASR → 已有文本教学模型与规则 → 豆包 TTS，原配置保留。
+- **原有课堂（首次默认）**：豆包 ASR → 已有文本教学模型与规则 → 豆包 TTS，原配置保留。
 - **Realtime 自然对话课堂**：开课后麦克风常开，直接说话，老师自动接话，外放模式关闭时老师说话时也可以随时插话（例如“猫那个再讲一下”会切到 cat 卡讲解）；外放模式默认开，老师说话时麦克风暂停收音，孩子等老师说完再说。语音经 WebRTC 直达 OpenAI Realtime，由同一模型理解、评估和回应；应用在服务端执行切卡和保存，并按画面上实际显示的卡判定作答。只需 OpenAI，未启用额外输入转写；字幕的「模型听到」是模型自述。
 
-桌面设置中新增 Realtime 分区，凭据单独保存、打码并可测试真实会话连接。开发模式在 `.env.local` 配置 `OPENAI_API_KEY`，可选 `OPENAI_REALTIME_MODEL=gpt-realtime-2.1` 后重启。模式偏好保存在浏览器本地，选择模式不重启服务。设置 → Realtime 里有实验开关「实验：示范时跟读不打断老师」（默认关）：开启后孩子小声跟读不会打断老师示范，说话持续一会儿老师才停下；保存后下一节课生效，效果不好可随时关闭。另有「外放模式：老师说话时不收音」开关（默认开，浏览器本地保存，下一节课生效）：用音箱外放时避免老师自己的声音被当成孩子说话而打断自己，戴耳机时可关掉以恢复随时插话。
+桌面设置中新增 Realtime 分区，凭据单独保存、打码并可测试真实会话连接。开发模式在 `.env.local` 配置 `OPENAI_API_KEY`，可选 `OPENAI_REALTIME_MODEL=gpt-realtime-2.1` 后重启。模式偏好保存在浏览器本地，选择模式不重启服务。设置 → Realtime 里有实验开关「实验：示范时跟读不打断老师」（默认关）：外放模式关闭时按重叠说话的时长决定是否打断，短跟读可能保留示范，效果仍需真人验证；保存后下一节课生效，效果不好可随时关闭。另有「外放模式：老师说话时不收音」开关（默认开，浏览器本地保存，下一节课生效）：用音箱外放时避免老师自己的声音被当成孩子说话而打断自己，戴耳机时可关掉以恢复随时插话。
 
 原有课堂保持按住说话。Realtime 课堂没有按键，界面显示“正在听／听你说／麻吉在说话”等状态，可随时暂停麦克风；问问题、要求慢一点或再讲一遍不算答错。退出后重新选择模式可续上同一孩子、同一课程的已保存进度。跳过不算掌握；没有学完的目标会在续课时保留。记录里的星级仍按已提交正确次数／尝试次数计算，Realtime 的判断不是专业发音评分。用量显示 token 价格估算，credits 抵扣和现金费用以服务商账单为准。
 
-离线回归使用 `VOICE_MOCK=true`；真实付费验证须显式运行：
+### 课堂、进度与反馈
 
-```sh
-# Against your own isolated localhost test server (VOICE_MOCK=true, temporary DATABASE_PATH)
-pnpm exec tsx scripts/realtime-browser-smoke.ts --mock --full --base http://localhost:3018
-# Real Realtime, server started with VOICE_MOCK=false and a temporary DATABASE_PATH
-pnpm exec tsx scripts/realtime-browser-smoke.ts --live --base http://localhost:3019
-pnpm exec tsx scripts/realtime-browser-smoke.ts --live --full --resume-short --db /tmp/eduagent-live.db --base http://localhost:3019
-```
-
-命令会创建测试孩子，只用于你自行启动的隔离测试服务器。独立协议与音频诊断见 [Realtime experiment](docs/realtime-prototype.md)。本节描述源码能力，不表示已发布新的 Mac 安装包。
+- 首次引导依次检查服务、麦克风和档案，均可跳过。第 1 步配置原有课堂。只用 Realtime 可跳过这一步，到设置的 Realtime 分区配置。没有档案时，首页「添加第一个孩子」返回引导第 3 步，学习记录和顶栏的新增入口打开设置。
+- 选择孩子和课程，麦克风授权后进入预告。学词后有听音选图和句子跟读。原有课堂按当前卡的识别结果推进。Realtime 将语音评估和老师回应分开，选图由程序按题目答案判断。Realtime 默认外放模式下等老师说完再说。
+- Realtime 可分次上课。未暂停时间约 10 分钟提示收尾，约 14 分钟触发告别兜底。开启单词大战时，学词收尾可以进入回忆战斗。乐器课的部分卡有声音题。本次结束可回预告，整课完成需所有词过关、所有练习通过。重进课程可续学，也能从头复习，历史成绩保留。
+- 学习记录按当前孩子展示。首页和课后「已会」按累计正确率至少 60%（两星及以上）统计，与本堂过关数分开。遇到服务错误按提示重试或退出，重新进入时从已保存的位置开始。断点损坏时保留原记录，避免直接删除数据库。
 
 ## 给家长：安装 Mac 版
 
-需要 Apple 芯片的 Mac。本次只提供 `arm64` 安装包，暂不提供 Intel Mac 版。
+需要 Apple 芯片的 Mac。打包脚本只生成 `arm64` 安装包，暂不提供 Intel Mac 版。
 使用时需要联网。原有课堂使用你自己的模型和豆包语音服务 Key；源码新增的 Realtime 实验课堂只需 OpenAI API Key。服务费用由你承担。
-没有登录账号，孩子档案只用于分开保存学习记录，资料和 Key 都保存在这台 Mac 上。
+没有登录账号，孩子档案只用于分开保存学习记录，数据库和设置保存在本机。使用真实服务时，相应服务商会收到语音或课堂内容。下载前请核对 [Release 说明](https://github.com/bigbobro/eduagent/releases)，下文描述的源码功能可能尚未进入公开安装包。
 
 1. 从 [GitHub Releases](https://github.com/bigbobro/eduagent/releases/latest) 下载最新的 `EduAgent-版本号-arm64.dmg`。在「关于本机」里可查看是否为 Apple 芯片。
 2. 双击打开 dmg，把 **EduAgent** 拖进「应用程序」，再从「应用程序」打开它。
 3. 安装包使用自签名证书。首次打开如果被 macOS 拦住，先关闭提示，再到「系统设置 → 隐私与安全性」，找到 EduAgent，点击「仍要打开」，按系统提示确认。
-4. 首次引导先填写模型和豆包语音服务的 Key，点击「测试连接」，成功后保存。页面内提供申请指引，遇到服务未开通或鉴权失败时按提示检查。
+4. 使用原有课堂时，在首次引导填写模型和豆包语音服务的 Key，点击「测试连接」，成功后保存。页面内提供申请指引，遇到服务未开通或鉴权失败时按提示检查。
 5. 按引导点击「允许使用麦克风」，并在系统弹窗中允许。也可以稍后到应用的「设置 → 麦克风」完成授权，再点「试录一下」查看音量。
 6. 建立第一个孩子档案，再选择课程。以后可在设置里新增或切换孩子，每个孩子的学习进度单独保存。
 
@@ -81,8 +73,8 @@ pnpm exec tsx scripts/realtime-browser-smoke.ts --live --full --resume-short --d
 
 ## 给开发者：打包 Mac 版
 
-依赖 macOS、Node 26（见 `.nvmrc`）、pnpm（见 `packageManager`）、Xcode Command Line Tools
-及 PATH 中可执行的 `cwebp`（由 WebP 工具提供，例如 `brew install webp`）。缺少工具时打包会明确报错，不会自动安装全局工具。
+依赖 macOS、Node 26（见 `.nvmrc`）、pnpm（见 `packageManager`）、Xcode Command Line Tools、
+支持 `pkcs12 -legacy` 的 OpenSSL 3 及 PATH 中可执行的 `cwebp`（由 WebP 工具提供，例如 `brew install webp`）。缺少工具时打包会明确报错，不会自动安装全局工具。
 SQLite 使用 Node 内置 `node:sqlite`，无需安装或为 Electron 重编译 better-sqlite3。
 
 ```bash
@@ -94,6 +86,7 @@ pnpm app:e2e
 pnpm app:verify-images
 ```
 
+`pnpm app:stage` 可单独检查独立服务、图片、音频和 VAD 资源，结果在 `desktop/build/server/`。签名和安装包检查另行执行。
 `app:release` 一次完成 standalone 构建、staging 图片转换、Electron 打包、自签名校验和 dmg 生成。
 `app:pack` 是兼容入口。版本取根目录 `package.json`，Apple 芯片产物为
 `desktop/dist/EduAgent-<version>-arm64.dmg`，应用位于 `desktop/dist/mac-arm64/EduAgent.app`。
@@ -102,7 +95,7 @@ App 图标:`desktop/build-resources/icon-source.png` 是 1024 方形水彩原画
 签名证书、专用钥匙串和私钥保护步骤见 [Mac 签名与打包说明](docs/mac-signing.md)。不进行 Apple 公证或自动发布。
 
 仓库 PNG 和课程的 `imageUrl` 保持不变。仅 App staging 使用 `cwebp -q 82` 转成 WebP，
-仅 `EDUAGENT_STANDALONE=1` 构建加入 PNG URL 到 WebP 的 rewrite；普通 `pnpm dev` 和 `pnpm build` 仍使用 PNG。
+仅 `EDUAGENT_STANDALONE=1` 构建将 PNG URL 重写到 WebP。开发和普通 Web 构建保留 PNG。安装了 `cwebp` 时也会生成 256px WebP 缩略图，缺失时回退到原图。
 `app:verify-images` 启动实际打包应用，使用临时数据和 mock，遍历全部课程引用，检查 HTTP 200、`image/webp`、WebP 文件头与 Chromium 解码。
 证据保存在 `desktop/dist/evidence/webp-verification.json`。可选对比图：先安装本地 Python Pillow 依赖，再执行
 `python3 desktop/scripts/compare-webp.py`，输出 `desktop/dist/evidence/webp-compare-*.png`，每门课抽一张，左 PNG、右 WebP。
@@ -112,6 +105,28 @@ App 图标:`desktop/build-resources/icon-source.png` 是 1024 方形水彩原画
 按当前发布决定，只提供 Apple 芯片 arm64 版，Intel 版按需再做。将来制作 x64 时需要在 x64 环境重新 `next build` 并完成对应架构的冒烟；当前发布脚本只支持 arm64，不生成 universal 包。
 
 ## 中文说明
+
+### 离线开发与验证
+
+在没有个人配置的工作区使用 Node 26、pnpm 10.33.2。页面冒烟会自行启动开发服务并创建档案，先让它退出再运行课堂服务。两个服务都用临时库。命令按顺序执行，避免多个 Next 进程共用 `.next`。
+
+```sh
+pnpm install --frozen-lockfile
+export VOICE_MOCK=true HOST=127.0.0.1
+work=$(mktemp -d)
+pnpm typecheck && pnpm lint && pnpm test && pnpm build
+DATABASE_PATH="$work/pages.db" pnpm run smoke
+DATABASE_PATH="$work/lesson.db" PORT=3018 pnpm run dev
+```
+
+在另一终端运行以下命令。浏览器冒烟默认使用 macOS 的 Google Chrome 和虚拟麦克风，Realtime 脚本还会用到 `say` 与 `afconvert`。
+
+```sh
+SMOKE_BASE=http://localhost:3018 pnpm smoke:lesson
+pnpm exec tsx scripts/realtime-browser-smoke.ts --mock --full --base http://localhost:3018
+```
+
+原有课堂报告写到 `docs/lesson-reports/`，Realtime 证据目录由脚本打印，可用 `--out` 指定空目录。按 Ctrl+C 停止课堂服务。需要诊断时，在第一终端执行 `DATABASE_PATH="$work/lesson.db" pnpm exec tsx scripts/lesson-report-data.ts` 只读查看最近一课，也可追加课次 ID。报告含课堂内容，仅在本地使用。CI 运行安装、类型检查、lint、单测和构建，浏览器与桌面检查需单独运行。独立[协议实验](docs/realtime-prototype.md)与课堂冒烟分开。真实服务验证需要另行配置并确认费用。课堂 mock 不覆盖原有课堂的设置连接探测或独立供应商脚本，离线检查时不要调用这些入口。
 
 ### 架构概览
 
@@ -123,6 +138,9 @@ PCM Player ─────── WS ──────────────�
                                            |
                                            v
                                       SQLite 课堂日志
+RealtimeClassroom ── WebRTC 音频 ────────────────────────────────────────> OpenAI Realtime
+                  └─ HTTP/SSE ────────> /api/realtime ── sideband WS ─────> 同一通话
+                                            └─ 教学工具与事务 ──> SQLite
 ```
 
 为什么有自定义 server：Next.js App Router 本身不处理 WebSocket `upgrade`
@@ -136,7 +154,9 @@ PCM Player ─────── WS ──────────────�
 | 文件 | 职责 |
 |------|------|
 | `server.ts` | 自定义 Next.js server，分发 WebSocket upgrade |
-| `src/app/api/chat/route.ts` | 课堂 chat / phase-transition / quiz / end API |
+| `src/lib/voice/classroom.ts` | 两种课堂共用的意图、回执与视图事件 |
+| `src/app/api/realtime/route.ts` | 课堂归属、建连与事件流，调用 `src/lib/realtime/` 执行教学操作 |
+| `src/app/api/chat/route.ts` | 原有课堂 chat / phase-transition / quiz / end API |
 | `src/lib/agent/session.ts` | 课堂 session、LLM 流、guard pipeline、课堂日志提交 |
 | `src/lib/agent/session-store.ts` | 活动课堂 session 存储边界，默认进程内存储 |
 | `src/lib/agent/guards/` | 服务端 show_card / speech 安全归一化 pipeline |
@@ -163,58 +183,15 @@ Node 版本必须与 `.nvmrc` 一致（26），且满足 `package.json` 的
 
 ### 环境变量
 
-复制 `.env.example` 为 `.env.local`，再填入真实凭据：
+真实服务开发时按 `.env.example` 在本地创建 `.env.local`，只填写需要的模式。先取消离线开关，再用 `HOST=127.0.0.1 pnpm dev` 启动并打开 <http://localhost:3000>。生产构建在 `pnpm build` 后运行 `HOST=127.0.0.1 pnpm start`。两个入口都通过 `server.ts` 提供 WebSocket upgrade。
 
-```bash
-cp .env.example .env.local
-```
-
-需要的变量：
-
-- `LLM_BASE_URL`
-- `LLM_API_KEY`
-- `DOUBAO_APP_ID`
-- `DOUBAO_ACCESS_KEY`
-- `DOUBAO_ASR_RESOURCE_ID`
-- `DOUBAO_TTS_RESOURCE_ID`
-- `DOUBAO_TTS_DEFAULT_SPEAKER`
-
-可选：
-
-- `LLM_MODEL`：LLM 模型名，缺省 `deepseek-ai/DeepSeek-V3.2`。
-- `DATABASE_PATH`：SQLite 文件路径，缺省 `./db/eduagent.db`。
-- `VOICE_MOCK=true`：本地无网络或无真实 provider 凭据时，用 mock 跑通主要流程。
-
-密钥必须只保存在服务端环境变量中。不要把任何真实密钥写入源码、README、issue、
-日志、commit message 或 PR 描述。
-
-### 运行
-
-```bash
-pnpm install
-pnpm run dev
-```
-
-打开 <http://localhost:3000>。
-
-`pnpm run dev` 使用 `tsx watch server.ts`，不是 `next dev`，因为本项目需要自定义
-WebSocket upgrade 处理。
-
-### 测试
-
-```bash
-pnpm lint
-pnpm typecheck
-pnpm test
-pnpm run smoke
-```
-
-如果修改了 `src/lib/agent/**`、`src/lib/voice/**` 或
-`src/app/api/chat/route.ts`，还需要跑：
-
-```bash
-pnpm smoke:lesson
-```
+| 范围 | 环境变量 |
+| --- | --- |
+| 原有课堂 | `LLM_API_KEY`、`DOUBAO_ASR_RESOURCE_ID`、`DOUBAO_TTS_RESOURCE_ID`，加下列一种语音凭据 |
+| 豆包鉴权 | `DOUBAO_AUTH_MODE=apikey` 用 `DOUBAO_API_KEY`。旧版 `legacy` 用 `DOUBAO_APP_ID` 和 `DOUBAO_ACCESS_KEY`。未指定模式时优先已有 API Key |
+| 可选覆盖 | `LLM_PROVIDER`、`LLM_BASE_URL`、`LLM_MODEL`、`DOUBAO_TTS_DEFAULT_SPEAKER`。默认模型为 `deepseek-ai/DeepSeek-V3.2` |
+| Realtime | `OPENAI_API_KEY`，可选 `OPENAI_REALTIME_MODEL`，默认 `gpt-realtime-2.1` |
+| 存储 | `DATABASE_PATH` 默认 `./db/eduagent.db`。桌面包使用自己的数据目录，Web 设置页不写服务凭据 |
 
 ### 图片和素材来源
 
@@ -226,7 +203,7 @@ pnpm smoke:lesson
 安全策略见 [`SECURITY.md`](SECURITY.md)。核心原则：
 
 - Provider 密钥只在服务端读取。
-- 不使用 `NEXT_PUBLIC_*` 暴露 LLM 或 Doubao 密钥。
+- 不使用 `NEXT_PUBLIC_*` 暴露 LLM、Doubao 或 OpenAI 密钥。
 - `.env.local`、本地 SQLite runtime DB 和私有 lesson reports 不应提交。
 - 本项目当前不是生产级多用户托管服务。
 
@@ -246,6 +223,9 @@ PCM Player ------ WS ----------------> TTS proxy /api/voice/tts -- WS -------> D
                                           |
                                           v
                                      SQLite lesson logs
+RealtimeClassroom -- WebRTC audio --------------------------------------> OpenAI Realtime
+                  +- HTTP/SSE --------> /api/realtime -- sideband WS ----> same call
+                                            +- teaching transactions --> SQLite
 ```
 
 The project uses a custom server because Next.js App Router does not own the
@@ -258,7 +238,9 @@ The current architecture reference is [`docs/architecture.md`](docs/architecture
 | Path | Responsibility |
 |------|----------------|
 | `server.ts` | Custom Next.js server and WebSocket upgrade routing |
-| `src/app/api/chat/route.ts` | Lesson chat, phase transition, quiz, and end actions |
+| `src/lib/voice/classroom.ts` | Shared classroom intents and events |
+| `src/app/api/realtime/route.ts` | Ownership, connection and event stream for `src/lib/realtime/` |
+| `src/app/api/chat/route.ts` | Push-to-talk lesson chat, phase transition, quiz, and end actions |
 | `src/lib/agent/session.ts` | Session flow, LLM streaming, guard pipeline, and durable log commits |
 | `src/lib/agent/session-store.ts` | Active session storage boundary, currently in memory |
 | `src/lib/agent/guards/` | Server-side speech/action safety normalization |
@@ -273,61 +255,28 @@ The current architecture reference is [`docs/architecture.md`](docs/architecture
 
 ### Environment
 
-Copy `.env.example` to `.env.local` and fill in your own provider credentials:
+Use Node 26 and pnpm 10.33.2. Follow the [offline commands](#离线开发与验证)
+in a clean checkout. Run page smoke first. It starts its own server and
+creates a learner. Start the lesson server next, then run both browser
+commands in a second terminal with Google Chrome installed on macOS.
+Mock results cover the application flow. Live audio quality, model behavior
+and installation on another Mac require separate verification.
 
-```bash
-cp .env.example .env.local
-```
+For live development, unset `VOICE_MOCK` and configure `.env.local` from
+`.env.example`. Push-to-talk needs `LLM_API_KEY`, both Doubao resource IDs
+and either `DOUBAO_API_KEY` or the legacy pair `DOUBAO_APP_ID` and
+`DOUBAO_ACCESS_KEY`. Realtime only needs `OPENAI_API_KEY`. Optional
+`LLM_MODEL` and `OPENAI_REALTIME_MODEL` default to `deepseek-ai/DeepSeek-V3.2`
+and `gpt-realtime-2.1`. Keep keys server-side. Start with
+`HOST=127.0.0.1 pnpm dev` and open <http://localhost:3000>.
+`DATABASE_PATH` defaults to `./db/eduagent.db`.
 
-Required variables:
-
-- `LLM_BASE_URL`
-- `LLM_API_KEY`
-- `DOUBAO_APP_ID`
-- `DOUBAO_ACCESS_KEY`
-- `DOUBAO_ASR_RESOURCE_ID`
-- `DOUBAO_TTS_RESOURCE_ID`
-- `DOUBAO_TTS_DEFAULT_SPEAKER`
-
-Optional:
-
-- `LLM_MODEL`: LLM model name, defaults to `deepseek-ai/DeepSeek-V3.2`.
-- `DATABASE_PATH`: SQLite file path, defaults to `./db/eduagent.db`.
-- `VOICE_MOCK=true`: run the main local flow with mock LLM/ASR/TTS behavior.
-
-Keep all real credentials server-side. Do not paste real secrets into source
-files, docs, issues, logs, commit messages, or pull request descriptions.
-
-### Node Version
-
-Use the Node version pinned in `.nvmrc` (26) and `package.json` `engines.node`
-(`>=26 <27`). SQLite uses Node's built-in `node:sqlite` (via the thin wrapper in
-`src/lib/db/sqlite.ts`), so there is no native module and no ABI mismatch.
-
-### Run Locally
-
-```bash
-pnpm install
-pnpm run dev
-```
-
-Open <http://localhost:3000>.
-
-### Test
-
-```bash
-pnpm lint
-pnpm typecheck
-pnpm test
-pnpm run smoke
-```
-
-If you change `src/lib/agent/**`, `src/lib/voice/**`, or
-`src/app/api/chat/route.ts`, also run:
-
-```bash
-pnpm smoke:lesson
-```
+Choose a profile and a course, allow microphone access and pick a mode
+before starting. Speaker mode mutes the microphone during teacher audio by
+default. A sitting can end before the course is complete. Reopen the course
+to resume committed progress. Records show cumulative results for the
+selected learner. The local diagnostic script is documented in
+[the architecture guide](docs/architecture.md).
 
 ### Assets
 
@@ -340,7 +289,7 @@ websites.
 See [`SECURITY.md`](SECURITY.md). In short:
 
 - Provider secrets are read only by server-side code.
-- LLM and Doubao secrets must not be exposed through `NEXT_PUBLIC_*`.
+- LLM, Doubao and OpenAI secrets must not be exposed through `NEXT_PUBLIC_*`.
 - `.env.local`, runtime SQLite databases, and private lesson reports should not
   be committed.
 - This repository is a local prototype, not a hardened hosted multi-user service.

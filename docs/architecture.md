@@ -1,8 +1,7 @@
 # EduAgent 架构(living doc)
 
-> **本文档反映 master 上的当前实际实现。改 bug / 加功能必须同步更新。**
-> 本文不复述历史实施计划,只描述"现在长什么样"。
-> 跟读"答对"的分层产品规则:ASR 字面命中只做基础推进信号,真正的发音质量评估需要原始 audio + reference text,当前还未接入专门 pronunciation scoring 服务。
+> 本文档描述本分支的源码行为。开发和发布流程见 [README](../README.md)，真人体验与待决事项见 [TODO](TODO.md)。§9 中的设计目标和 §17 的协议实验单独标明。
+> 原有课堂使用 ASR 字面命中推进词卡，Realtime 记录模型对语音的判断。两者均未接入专业发音评分。
 
 **变更历史**:2026-10-30 之前每次重大同步的说明、MiMo 时代性能基线和文件演进历史已原样移到 [`docs/archive/architecture-history.md`](archive/architecture-history.md)。本文只写现状,不再在这里追加同步记录;变化过程看 git log。
 
@@ -14,28 +13,22 @@
 
 ## 1. 系统全景
 
-```
-浏览器                                Next.js 自定义 server                     上游
-┌─────────────────────┐         ┌──────────────────────┐         ┌─────────────────┐
-│ AudioWorklet        │         │ ASR proxy            │         │ 豆包流式 ASR     │
-│  pcm-recorder       │── WS ──▶│  /api/voice/asr      │── WS ──▶│  bigmodel_async │
-│  + Recorder/        │         │  (按轮建连 + buffer)  │         └─────────────────┘
-│    HoldToTalk       │         │                      │                          
-│                     │         │ Chat / SSE           │── HTTP ▶│ LLM(OpenAI兼容) │
-│ LessonController    │◀── SSE ─│  /api/chat           │  stream │  渠道见 §14     │
-│                     │         │                      │         │                 │
-│  (浏览器调度状态机)  │         │  (SpeechExtractor)   │         └─────────────────┘
-│                     │         │                      │                          
-│ PcmPlayer           │         │ TTS proxy            │         │ 豆包流式 TTS     │
-│  + CatSpeech        │── WS ──▶│  /api/voice/tts      │── WS ──▶│  seed-tts-2.0   │
-│  + PictureCard      │         │  (长连复用 + cancel)  │         │  Tina老师2.0     │
-└─────────────────────┘         └──────────────────────┘         └─────────────────┘
-                                       ↓
-                                 SQLite (lesson_logs / interaction_logs /
-                                 word_performance / course_progress / learners)
+```text
+课程与档案 → LessonClient 检查麦克风 → PhasedLessonView 预告与模式选择
+  ├─ LegacyClassroom
+  │    ├─ LessonRecorder → PCM → WS /api/voice/asr → 豆包 ASR
+  │    ├─ LessonController ↔ POST /api/chat + SSE ↔ 教学规则与文本模型
+  │    └─ PcmPlayer ← PCM ← WS /api/voice/tts ← 豆包 TTS
+  └─ RealtimeClassroom
+       ├─ 麦克风与远端音轨 ↔ WebRTC ↔ OpenAI Realtime
+       └─ POST /api/realtime + SSE ↔ 服务端课堂 ↔ sideband WS ↔ 同一通话
+
+两条路径 → SessionStore（进程内）与 SQLite（课次、作答、逐词表现、断点）
+学习记录 ← /api/progress、/api/sessions、/api/stats ← 按孩子查询
+诊断脚本 ← 只读查询上述数据和 realtime_responses
 ```
 
-上图是原有按住说话课堂的管线。Realtime 模式不经过豆包代理和 `/api/chat`:浏览器麦克风轨道经 WebRTC 直连 OpenAI,服务端通过 sideband 执行教学工具并写同一套 SQLite,见 §18。
+两类课堂共用视图和数据。原有课堂经豆包代理与 `/api/chat`，Realtime 经 `/api/realtime` 协调，媒体和控制流分开，见 §18。
 
 **为什么自定义 Next.js server**:Next.js App Router 不支持 WebSocket `upgrade` 事件。`server.ts` 接管 HTTP server,把 `/api/voice/asr` 与 `/api/voice/tts` 的 upgrade 请求转给对应 proxy 模块,其它请求让 Next.js 处理。upgrade 前先按 `isAllowedWsOrigin`(loopback + 配置端口白名单,`src/lib/voice/ws-origin.ts`)校验 `Origin`,拒绝跨站 WS 劫持(CSWSH,会盗用服务端豆包凭据);缺失 `Origin` 的非浏览器客户端放行。
 
@@ -48,7 +41,7 @@
 | 文件 | 职责(一句话) |
 |------|--------------|
 | `server.ts` | 自定义 Next.js server,WebSocket upgrade 路由分发 |
-| `src/lib/init.ts` | 数据库初始化(`ensureInitialized` / `ensureDatabaseInitialized`)。不再校验 env:凭据缺省由 `config.ts` 的 `isConfigured()` 判定,见 §14「配置来源与未配置状态」 |
+| `src/lib/init.ts` | `ensureDatabaseInitialized()` 首次调用执行数据库初始化和迁移。服务就绪检查由 `config.ts` 分模式提供，见 §14 |
 | `src/lib/voice/doubao-codec.ts` | 豆包二进制协议编解码,ASR/TTS 共用 |
 | `src/lib/voice/asr-proxy.ts` | server 端 ASR 代理,**握手期 PCM buffer + finish 缓存 + 按 currentCardId/nextCardId 注入 hot_words(无 cardId 时 fallback 全课词)** |
 | `src/lib/voice/tts-proxy.ts` | server 端 TTS 代理,**长连复用**(StartConnection 一次,session 多次),ConnectionStarted 前缓存 session 控制帧 |
@@ -62,7 +55,7 @@
 | `src/lib/agent/session.ts` | LLM 一轮对话骨架:通过 `SessionStore` 查找 session + addUserMessage → streamLLM 消费 → finalize + sanitize → **runPipeline(guards)** → yield SSE → commitTurn;`commitTurn`/`recordQuizAnswer` 每轮 `upsertCourseProgress` 落断点,`createSessionFromSnapshot` 从断点重建会话 |
 | `src/lib/agent/course-progress.ts` | **会话持久化(2026-07-20)**:LessonMemory 进度子集 ↔ `course_progress` 快照序列化(排除 messages/interestSignals);`isCourseComplete`(全 word cleared + 全 quiz passed)、`isResumableProgress`(排除 completed 与空 intro 断点)、`resolveResumeCardId` |
 | `src/lib/agent/guards/` | **Guard pipeline**(见 §4c) |
-| `src/lib/agent/speech-extractor.ts` | **流式 JSON 中提取 `speech` 字段值,状态机解析,边收边吐 delta;导出 `sanitizeSpeech` 剥离 `xxx_yyy` 这种 card_id token,防止 TTS 把 `_` 读成"下划线 / underscore"** |
+| `src/lib/agent/speech-extractor.ts` | **累积流式 JSON，优先解析完整结果，缺损时用状态机提取的 speech 兜底;导出 `sanitizeSpeech` 剥离 `xxx_yyy` 这种 card_id token,防止 TTS 把 `_` 读成"下划线 / underscore"** |
 | `src/lib/agent/memory.ts` | 课堂记忆:词汇命中、兴趣信号、turn 历史、当前词精确尝试判定 |
 | `src/lib/agent/prompt.ts` | 课堂 system prompt 拼装,包含已学词总结与连续失败切策略约束 |
 | `src/lib/llm.ts` | OpenAI 兼容 chat/completions 调用(当前渠道见 §14),`streamLLM` 异步生成 token delta + final usage;只读 `LLM_*`,见 `config.ts` |
@@ -73,18 +66,21 @@
 | `src/data/courses/index.ts` | 新标准课程 registry,导出 `allCourses` / `getCourseById`;首页、API、lesson route 共用 |
 | `src/lib/voice/phased-lesson-controller.ts` | 外层 phase 状态机,包装 `LessonController` 音频管线并规则驱动 phase 切换 |
 | `src/components/lesson/PhasedLessonView.tsx` | 顶层 lesson UI,按 currentPhase 切 Intro / Mandala / Reinforce / Done |
-| `src/components/lesson/IntroFrame.tsx` | 主题导入:麻吉 + 锁定 chip 网格,不再依赖 scene.svg |
-| `src/components/lesson/LessonMandalaV2.tsx` | 逐词跟读,保留 `LessonController` ASR/TTS 管线 |
-| `src/components/lesson/useStaticPromptSpeech.ts` | 强化 quiz 静态 TTS gate:等待 `awaiting`,调用 `speakStatic`,短暂失败重试,播完后解锁 UI |
-| `src/components/lesson/QuizPickWordFrame.tsx` | quiz:静态 TTS 播 prompt + 正确英文词,播完前锁选词卡选择 |
-| `src/components/lesson/ReinforceFrame.tsx` | quiz:静态 TTS 播 targetText,播完前锁 repeat-after-me 录音 |
-| `src/components/lesson/ReinforcementFlow.tsx` | 强化巩固流程编排,串联 pick-word / repeat-after-me quizzes,错答时播静态 retry hint |
+| `src/components/lesson/IntroFrame.tsx` | 课前预告、导入字幕和词卡图片墙 |
+| `src/components/lesson/LessonMandalaV2.tsx` | 学词视图，按课堂适配器展示按住说话、自然对话、声音题或战斗场景 |
+| `src/components/lesson/useStaticPromptSpeech.ts` | 等待 `awaiting` 后调用 `Classroom.presentQuiz`，由各适配器负责语音，成功后解锁输入 |
+| `src/components/lesson/QuizPickWordFrame.tsx` | 听音选图，提示结束前锁定选择 |
+| `src/components/lesson/ReinforceFrame.tsx` | 句子跟读，按模式显示按住说话或自然对话状态 |
+| `src/components/lesson/ReinforcementFlow.tsx` | 串联选图和跟读，按保存结果推进或重试，已通过题目跳过 |
 | `src/components/lesson/DoneCelebrateFrame.tsx` | G 下课页:逐词掌握、最近课次时长、建议下一课,课堂内与独立路由共用 |
 | `src/hooks/useSpacebar.ts` | 文档级空格 push-to-talk(过滤 `e.repeat` 与输入框) |
-| `src/lib/db/sqlite.ts` | SQLite 驱动由 `better-sqlite3` 换成 Node 内置 `node:sqlite`,统一经 `src/lib/db/sqlite.ts` 封装(保留 `prepare/exec/pragma/transaction/close`,嵌套 transaction 用 SAVEPOINT)。无原生模块,`pnpm.onlyBuiltDependencies` 已移除。 |
+| `src/lib/db/sqlite.ts` | 封装 Node 内置 `node:sqlite`，嵌套事务使用 SAVEPOINT |
 | `src/lib/db/index.ts` | SQLite 连接持有者。`getDb()` **每次调用时**解析 `DATABASE_PATH`(相对 `process.cwd()`),路径与已开连接不同则 close 旧的重开——正常运行路径恒定,行为仍是进程内单连接;开库前 `mkdirSync(dirname, {recursive:true})`(better-sqlite3 只建文件不建目录,而 `db/` 不在 git 里,fresh checkout 没有该目录);导出 `closeDb()` 供测试在切临时 DB 前后显式释放,堵住"模块加载期捕获路径"导致的跨测试文件泄漏 |
 | `src/lib/db/learners.ts` | 孩子档案 CRUD 与单事务连带删除 |
-| `src/lib/db/schema.ts` + `queries.ts` | `schema.ts`:SQLite migration runner / 表结构 / `schema_migrations` 版本记录(v6 加课堂模式标识，v5 按孩子隔离，断点表主键为 `(learner_id, course_id)`);`queries.ts`:全部业务 SQL 的单一边界——写入 + 断点读写(`upsert`/`getCourseProgress`)+ 报表只读(`getLessonTimings` / `getRecentLessons` / `getLessonWordPerfCount` / `getWordPerformanceByCourse` / **`getLessonCountByCourse` / `getAllCourseProgress`**),调用方注入 `db` 只做 JS 聚合,自己不写 SQL |
+| `src/lib/db/schema.ts` | 迁移版本记入 `schema_migrations`。v5 按孩子隔离，v6 保存课堂模式，v7 记录 Realtime 回应，v8 增加逐词表现的课次索引 |
+| `src/lib/db/queries.ts` | 课次、作答、逐词表现、断点、Realtime 回应写入与页面聚合查询。档案由 `db/learners.ts` 管理，独立诊断脚本有自己的只读查询 |
+| `src/lib/voice/{classroom,legacy-classroom,realtime-classroom}.ts` | 共享视图契约及两个独立控制器，见 §16 |
+| `src/lib/realtime/` | 通话、会话、教学工具、静默评估、提示与用量，见 §18 |
 | 前端组件(shell / ui / home / settings / records / lesson 视图) | 见 §12「关键模块」 |
 
 ---
@@ -94,20 +90,20 @@
 ### 3.1 进入课程(开场白)
 
 ```
-PhasedLessonView mount → new LessonController → new PhasedLessonController
-  ├─ phased.startLesson(learnerId)
-  │    └─ controller.startLesson(courseId, learnerId)
-  │    ├─ Promise.all:
-  │    │   ├─ tts.open() → WS /api/voice/tts → 豆包 StartConnection (event=1)
-  │    │   │     ◀── ConnectionStarted (event=50, ~3.7s 首次握手)
-  │    │   │     ConnectionStarted 前前端发来的 session 控制帧在 proxy 内排队
-  │    │   └─ audioRecorder.prewarm() — getUserMedia + AudioContext + worklet + source 全就绪
-  │    └─ POST /api/chat {action:start, courseId, learnerId}
-  │         ◀── SSE: speech-delta × N, actions, done
-  │              ├─ speech-delta → tts.startSession + sendText (流式合成)
-  │              │     ◀── TTSResponse (event=352, PCM) → PcmPlayer.enqueue
-  │              └─ done → tts.finishSession (event=102)
-  │                   ◀── SessionFinished (event=152) → state→awaiting
+PhasedLessonView → 选择原有课堂 → LegacyClassroom
+  → PhasedLessonController.startLesson(learnerId, options)
+  → LessonController.startLesson(courseId, learnerId, options)
+      ├─ 并行预热
+      │   ├─ tts.open() → WS /api/voice/tts → 豆包 StartConnection (event=1)
+      │   │   ConnectionStarted (event=50) 前的会话控制帧由代理排队
+      │   ├─ audioRecorder.prewarm() → 麦克风、AudioContext 与 worklet
+      │   └─ player.prewarm() → 播放上下文
+      └─ POST /api/chat {action: 'start', courseId, learnerId, fresh?}
+          ← SSE: [speech-delta] → speech-end → actions → progress_snapshot → done
+              ├─ speech-delta → tts.startSession + sendText
+              │   ← TTSResponse (event=352, PCM) → PcmPlayer.enqueue
+              └─ done → tts.finishSession (event=102)
+                  ← SessionFinished (event=152) → 释放卡片动作 → awaiting
 ```
 
 ### 3.1a 课堂操作确认（2026-09-22）
@@ -120,12 +116,12 @@ PhasedLessonView mount → new LessonController → new PhasedLessonController
 
 ### 3.1b 断点续课恢复(2026-07-20)
 
-`POST /api/chat?action=start` 必填 `learnerId`，档案不存在返回 404；按 `(learner_id, course_id)` 查 `course_progress`，会话保存 `learnerId`，后续动作只传 `sessionId`:
+`POST /api/chat` 在 JSON 请求体传 `{ action: 'start', courseId, learnerId, fresh? }`。档案不存在返回 404。按 `(learner_id, course_id)` 查 `course_progress`，会话保存 `learnerId`，后续动作用 `sessionId` 找回会话。
 - `isResumableProgress` 为真(未完成 + 非空 intro 断点)→ `createSessionFromSnapshot` 用断点重建 memory(messages 清空,**不回放对话**),`currentPhase` 恢复到断点阶段,响应头 `X-Resume-Info`(JSON:`{resumed,phase,clearedCardIds,resumeCardId,passedQuizIds}`);前端据此从断点阶段起播、老师"欢迎回来"、reinforcement 从第一个未过 quiz 起。
-- 否则(新课 / 已完成 / 空 intro 断点)→ 现状 `createSession`,无 `X-Resume-Info`,响应字节同旧版(PRD"否则现状")。
+- 否则(新课 / 已完成 / 空 intro 断点)→ 现状 `createSession`,无 `X-Resume-Info`。
 - 可选请求字段 `fresh: true`(首页"从头复习",仅有断点的课显示)→ 跳过断点直接 `createSession`,无 `X-Resume-Info`,日志 `[chat] fresh start (requested)`。不删旧断点:新会话第一轮 `commitTurn` 按原逻辑覆盖 `course_progress`;`word_performance` 逐词掌握不受影响。前端经 URL `?fresh=1` → `LessonClient` → `PhasedLessonView(fresh)` → `startLesson(..., {fresh})` 透传,开课成功后用 `window.history.replaceState` 去掉该参数(刷新页面不会再次从头开始;Next 会同步 `useSearchParams`,但不回服务端重渲染)。`PhasedLessonView` 的课堂实例按 `course.id`、`lessonRun`、`mode` 管生命周期,不按 `Course` 对象引用:服务端重渲染会送来内容相同的新 `Course` 对象,早先用 `router.replace` 清参数时就因此重跑课堂 effect、结束了刚开的课(Realtime 通话接通即挂断,原有课堂同理)。
 
-每轮 `commitTurn` / `recordQuizAnswer` 用 `serializeProgress` upsert 断点(`isCourseComplete` 判 `completed`)。**完成 = 全 word cleared + 全 quiz passed**(quiz 答对累积 `passedQuizIds`)。**不过期**(PRD R4)——断点一直有效到该课完成;完成后行仍保留但不再恢复(下次是复习式全新开始)。「空 intro 断点」判据(`isResumableProgress`)专门挡住"进课只听开场白就退→误判续课、老师错误地说欢迎回来"。
+每轮 `commitTurn` / `recordQuizAnswer` 用 `serializeProgress` upsert 断点(`isCourseComplete` 判 `completed`)。**完成 = 全 word cleared + 全 quiz passed**(quiz 答对累积 `passedQuizIds`)。**不过期**——断点一直有效到该课完成;完成后行仍保留但不再恢复(下次是复习式全新开始)。「空 intro 断点」判据(`isResumableProgress`)专门挡住"进课只听开场白就退→误判续课、老师错误地说欢迎回来"。
 
 ### 3.1c 模型服务失败提示(2026-10-24)
 
@@ -172,10 +168,10 @@ ASR final 到达 client
        │   server: add raw ASR user message
        │           → buildPromptInput 生成 system prompt + inputBreakdown(静态规则 / phase / 课程定义 / 状态 / history)
        │           → streamLLM (prompt 含 currentCardId/cardProgress/drillParts)
-       │           → SpeechExtractor 状态机 → server guards → normalize show_card(过滤/替换已通过或非当前目标卡) → speech/show_card 对齐 → SSE
-       │           → commit attempt_assessment + 归一化后的 show_card 到 cardProgress/clearedCardIds
-       │           → token_usage 记录 LLM + ASR + TTS 字符数;interaction_logs.model_calls.llm 记录 inputBreakdown 供课后报告量化
-       │            speech-delta + actions + done
+       │           → SpeechExtractor.finalize → runPipeline（校正话术、动作，同步目标）
+       │           → [speech-delta] → speech-end → actions
+       │           → 校验会话仍存活 → 事务提交本轮统计、日志与断点 → 发布内存
+       │           → progress_snapshot → done
        └─ consumeSSE:
             speech-delta:
               第一个 → ensureTtsSession (event=100 StartSession)
@@ -251,7 +247,7 @@ ASR 上下文按实例传入并复制集合，不再通过模块全局 setter �
 ```
 
 转移说明:
-- `idle → greeting`:用户点"开始上课";如果 `/api/chat?action=start` 失败,`LessonController.startLesson()` 返回 `false`,状态回到 `idle`,外层 `PhasedLessonView` 回到开始按钮可重试
+- `idle → greeting`:用户点"开始上课";如果 `POST /api/chat` 的 `start` 动作 失败,`LessonController.startLesson()` 返回 `false`,状态回到 `idle`,外层 `PhasedLessonView` 回到开始按钮可重试
 - `greeting → awaiting`:开场白 TTS session-finished
 - `awaiting → listening`:用户按下空格(必经 awaiting,**不支持**从 speaking 打断)
 - `listening → awaiting`:松开 + 录音 < 800ms(短按拦截)
@@ -271,11 +267,11 @@ idle ─startLesson─▶ intro ─[切1]─▶ interactive ─[切2]─▶ rein
 ```
 
 - 切1:开场介绍 TTS 播放结束,底层 `LessonController` 回到 `awaiting` 后立刻切到 `interactive`;intro 不等待全部 word cards 都被 `show_card` 介绍。
-- 切2:snapshot `allWordsDone === true`(服务端 `allWordsFinished()`:cleared + parked-after-retry 都算完成,2026-07-03 逃生阀)或 `clearedWordCardIds.size === wordCards.length`(旧 snapshot 兼容 fallback)或 `totalAttempts >= 3 × wordCards.length`,且底层回到 `awaiting` —— 即词全清轮 TTS 播完立即切;转场落地前挤入的学生轮不锁 push-to-talk,由 `speechCardAlign` 的 all-cleared 兜底话术接住(见 §4c);进入 reinforcement 前先播 `/api/chat?action=phase-transition` 返回的过渡 TTS,播完再 emit phase-change,避免第一道 quiz 静态 TTS 与过渡语音抢同一个长连 session。sentence cards 只在 reinforcement 使用。
+- 切2:snapshot `allWordsDone === true`(服务端 `allWordsFinished()`:cleared + parked-after-retry 都算完成,2026-07-03 逃生阀)或 `clearedWordCardIds.size === wordCards.length`(旧 snapshot 兼容 fallback)或 `totalAttempts >= 3 × wordCards.length`,且底层回到 `awaiting` —— 即词全清轮 TTS 播完立即切;转场落地前挤入的学生轮不锁 push-to-talk,由 `speechCardAlign` 的 all-cleared 兜底话术接住(见 §4c);进入 reinforcement 前先播 `/api/chat` 的 `phase-transition` 动作 返回的过渡 TTS,播完再 emit phase-change,避免第一道 quiz 静态 TTS 与过渡语音抢同一个长连 session。学词时也可展示匹配当前词的句子卡。
 - 切3:reinforcement 所有 quizzes 答完。
 - phase 切换由 `PhasedLessonController` 判定,LLM 不输出 phase transition。
 - interactive 阶段的主目标由 prompt 中的"当前目标控制"约束:继续当前未通过 word card,否则切到 `teachingHints.newCardIds` 里的第一个未通过 word card。若老师说短句,必须 `show_card` 对应 `sentence_*` 卡;进度计数仍只按 word cards。server 在 SSE/commit 前归一化 `show_card`,把已通过或非当前目标的回跳替换为当前应练习的 word card。
-- `LessonController` 仍是唯一 ASR/TTS/SSE 管线;旧 `LessonView` fallback 已删除。
+- 原有课堂的 ASR/TTS/SSE 由 `LessonController` 编排;旧 `LessonView` fallback 已删除。
 
 ---
 
@@ -351,12 +347,13 @@ guard 抛异常时:`console.error('[guard]', guard.name, 'failed:', err)`,并用
 - **current/next hot_words 注入**:浏览器 ASR WS 带 `courseId` / `cardId` / `clearedCardIds` query;proxy 优先按当前卡 + 下一张未 cleared 词卡形成 W2 hot_words 窗口,无 `cardId` 时 fallback 全课 word cards。full client request 写入 `request.corpus.context = "{\"hotwords\":[...]}"`。豆包本地协议文档没有 per-word weight 字段,也没有 `language_hint`;当前继续不传 `audio.language`,使用默认中英文识别能力。
 - **reinforcement 阶段丢弃词卡上下文**:`cardId` 上下文只在 interactive 由 `show_card` 更新;跟读(`startListening({routeToChat:false})`)读的是整句、不是单张词卡,若沿用 interactive 末尾冻结的词卡(如 `magic` 课的 `princess`),会把那一个词当成唯一热词、反而把句子识别带偏。故 `startListening` 在 `routeToChat===false` 时清掉 `currentAsrCardId`,让热词 fallback 到全课词表(覆盖句子里的各目标词)。(2026-06-21 修)
 - **repeat-after-me 句子候选注入 + 降难度提示/判分(2026-07-03 / 2026-07-05)**:sports 真人课(session `1b096ae7`)quiz 轮 "I play tennis." 被识别成 "I'll play Thomas."——热词从不含句子是缺口。现在 `LegacyClassroom.startQuizListening` 把当前 quiz 的 `targetText`(在前)+ 同组其余 repeat-after-me 句(次级候选)经 `startListening({routeToChat:false, asrSentenceTexts})` → `new AsrClient(context)` 的课堂内快照 → WS query `sentenceText`(每句一个 param,整值保留、不做逗号切分)传给 proxy;`buildHotWords` 把句子候选放在最前,后接原有整课词表 fallback(2026-06-21 行为不变),word 卡轮完全零回归(不带 `sentenceTexts` 时热词构造逐字节不变)。**注入格式采用"整句 + 内容词"双注入**(R4 决策):本地协议摘要没有条目长度/格式限制与 per-entry weight,故整句(去尾部标点)作短语级候选,同时拆 ≥3 字母的内容词。2026-07-05 fruits 真人课暴露 q7 `I see the grape.` 被 `See the.` 过宽判 correct;现 repeat-after-me 初次静态 TTS 改为"完整句 → 慢速拆分 → 完整句",降低孩子跟读难度,同时旧模式 `legacy-teaching` 判分要求目标词/核心内容词出现并覆盖足够句子内容,`See the.` 这类缺目标词片段不再 correct。直连探针(TTS 念 "I play tennis." → ASR)实证:整句(含空格)hotword 条目豆包不报协议错、识别命中;儿童真实发音效果继续靠真人课验证。
-- **真实回归基线(2026-05-05)**:hotwords 注入对 `hour -> Our.`、`One thousand is ten hundreds -> 1000 is 10.` 未生效——豆包 ASR 在英文短词与数字归一化场景上 weak,protocol 层 hot_words 不解决根因。曾尝试过的"final 阶段窄规则纠正(`Our.` → `hour`)"已撤销,因为字典化纠正会过拟合到一节课的具体误识结果,且让下游 LLM 看不见 ASR 真实输出,反而损害"基于 raw ASR 自行容错判定"的 mastery 检测路径。真实 ASR 容错改由教学循环 v1.1 的 LLM 容错判定承担(见 TODO P1 §3)。
+- **真实回归基线(2026-05-05)**:hotwords 注入对 `hour -> Our.`、`One thousand is ten hundreds -> 1000 is 10.` 未生效——豆包 ASR 在英文短词与数字归一化场景上 weak,protocol 层 hot_words 不解决根因。曾尝试过的"final 阶段窄规则纠正(`Our.` → `hour`)"已撤销,因为字典化纠正会过拟合到一节课的具体误识结果,且让下游 LLM 看不见 ASR 真实输出,反而损害"基于 raw ASR 自行容错判定"的 mastery 检测路径。原有课堂的 LLM 评估提供反馈，过卡仍看字面命中与课程别名。
 - **客户端不能直接 close WS**:必须发 `{type:'finish'}` 控制帧给 proxy,proxy 发 -seq 给豆包后等 final 自然回来,client 收到 final 才 close。直接 close 会让上游 session 立刻断,final 永远收不到,UI 卡 thinking。
 - **proxy 必须 buffer upstream 握手期间的 PCM**:client WS 几十 ms 就 open,但 proxy → 豆包 upstream 握手 + 发 full client request 要 1-3 秒。这段时间 client 已经在送 PCM,如果 proxy 直接 drop,前 1-3 秒说话会丢失。
 
 ### 鉴权头差异
 
+- 新版 `apikey` 模式下 ASR 和 TTS 均用 `X-Api-Key`，另带各自的资源 ID 与请求或连接标识。鉴权头统一由 `src/lib/voice/doubao-auth.ts` 生成。
 - ASR(旧版控制台):`X-Api-App-Key` / `X-Api-Access-Key` / `X-Api-Resource-Id` / `X-Api-Request-Id` / `X-Api-Sequence: -1`
 - TTS(旧版控制台):`X-Api-App-Id` / `X-Api-Access-Key` / `X-Api-Resource-Id` / `X-Api-Connect-Id`
 
@@ -369,8 +366,8 @@ guard 抛异常时:`console.error('[guard]', guard.name, 'failed:', err)`,并用
 | 决策 | 选择 | 为什么 |
 |------|------|--------|
 | 流式 JSON 提取 | `SpeechExtractor` 状态机解析单个 LLM 响应;`finalize()` 在整段 JSON 可解析时优先用解析出的 `speech` | 节省一次 LLM 调用;约 100 行。skip 助手只扫当前 chunk,值跨 SSE chunk 边界会丢流式 speech,故 finalize 以完整 buffer 为权威。`feed()` 只累积 buffer 与 `this.speech`(供 `JSON.parse` 失败时兜底),不再产出无人消费的流式 speech delta(原 `FeedResult`/`speechDelta`/`complete` 已删)。`finalize()` 与浏览器 `parseLessonEvent` 共用 `lesson-protocol.ts` 的 `toolActionSchema` 和 `stateUpdateSchema`：动作逐项校验，只保留合法 show_card；state_update 逐字段保留字符串 current_word 和完整合法的 attempt_assessment，坏字段与非对象状态丢弃，不牺牲合法同级字段。未知键按客户端既有 z.object 规则剥离，不放宽客户端校验。存在丢弃时只记一条 `[extractor] dropped malformed fields` warn，字段为固定字段名及丢弃数量，不含模型内容；非数组 actions 视为空。2026-11-15 真实 LLM 冒烟里模型返回了不带 `params` 的动作,`normalizeAssistantActions` 读 `params.card_id` 抛异常,被 guard 兜住后冒烟只看到这一轮没有切卡；实际浏览器还会拒绝含坏动作的整条 actions 事件并使该轮报错，含坏 state_update 也会丢掉同事件内服务端强制的 show_card。入口校验后 guards 仍按既有规则决定切卡 |
-| TTS 音色 | 固定 `seed-tts-2.0-standard` + Tina老师2.0 + 缓存 | 稳定性优先,避免 expressive 抽卡;开场白 / 提示语 100% 一致 |
-| 不做客户端切句 | LLM token 直接透传 TTS | 豆包文档建议"更自然、情绪更饱满" |
+| TTS 音色 | 由设置或 `DOUBAO_TTS_DEFAULT_SPEAKER` 指定，空值回退到 `DEFAULT_TTS_SPEAKER` | 两种鉴权共用代理 |
+| 不做客户端切句 | 服务端完整解析并执行 guard 后才发送话术，浏览器把确认前收到的语音文本交给 TTS | 未过滤的 LLM token 不会直接发声。PCM 仍然流式播放 |
 | 回声抑制 | 浏览器 getUserMedia 三标志位 | 简单,无服务端 DSP |
 | ASR 按轮建连 / TTS 长连 | 不同生命周期 | ASR 每段对话需新 session;TTS 长连节省 3.7s 握手 |
 | AudioContext 同一课堂内复用 | 不每轮 close+new；不同课堂实例隔离 | 浏览器配额限制,3-5 轮反复重建后 mic 失活 |
@@ -385,11 +382,11 @@ guard 抛异常时:`console.error('[guard]', guard.name, 'failed:', err)`,并用
 | 不打断(speaking 时空格忽略) | 简化优先 | 实测打断后 inflight PCM 难完全清干净;后续再加 |
 | ~~字幕领先音频~~ → **R1 已修复** | actions(`show_card`)缓冲到 `tts.session-finished` 再 emit | 实测 bd78d967 报告确认 UX 杀手;`pendingActions` in `LessonController` 解决;TTS error 路径也释放 |
 | 词汇正确性判定 | **R2:raw ASR 字面 verify**:raw ASR 命中当前卡的英文或课程显式 `asrAliases` 才计 hit;比较前会折叠大小写、标点、空格、连字符等分隔符。**R2 只看孩子真实说的 `rawAsrText`,与喂给 LLM 的 `userText` 分离**:`start` / `phase-transition` / "请老师再说" 这些系统轮的指令文本(可能含目标词)传 `rawAsrText=''`,绝不计为孩子命中 | LLM 曾把 "Kite." 判成 cat correct;字面 verify 截断过度容错;`ice cream` / `ice-cream` / `icecream` 这类 compound word 分隔符差异不应阻断进度;`pie`/`派` 这类中英同音词必须由课程显式 alias 放宽,不能默认把所有中文释义当成英文通过;"请老师再说"曾因把含当前词的指令文本当成孩子 ASR 而误推卡(2026-06-21 修) |
-| ~~show_card normalize (R3 放宽)~~ → **R5 严格白名单** | word card 必须 ∈ `{currentCard, nextCard}`;currentCard 若已 cleared 也拒绝;rejected 时 fallback push `activeWordCardId` | R3 过宽导致 LLM 在 cat 已通过后仍 show_card 回 cat(2026-05-22 实测 70 轮里 7 次);严格白名单 + nextCard 计算确保只能切到目标顺序的下一张 |
+| 词卡动作校验 | 当前词与下一候选由服务端进度决定，具体规则见下方 R-C 行 | 避免模型话术单独决定切卡 |
 | closing 总结约束 | **R4 始终注入** + **R6 currentWord 白名单**:扫 speech 含未学词时替换为安全模板,但 `memory.currentWord` 与 `state_update.current_word` 不算未学词 | R4 原意防 LLM 结课时枚举全部 12 词;R6 修正:教 cat 时说"cat"不算 unlearned,否则每轮都触发整句替换 |
 | 词卡 cleared 触发 + 切卡 | **R-C(2026-05-23,取代 R-A/R5/R7):服务端权威 — `cardCorrectCount[cardId]` 计 raw ASR 字面命中 canonical target token 的次数,累计 ≥ 2 时 mark `cleared`(锁,不再计数)。** target 集合来自 `WordCard.english` + `WordCard.asrAliases`;canonical token 会 lower-case,保留 ASCII 字母/数字和 CJK 字符,删除分隔符,所以 `ice cream` 可命中 `icecream`,`派` 可作为 `pie` 的显式别名命中。normalize 模式机(2026-07-03 扩展,`RcMode`):(1) no-current → 选第一个候选词;(2) in-progress(当前卡未 cleared)→ 强制 `show_card → currentCard`,拒绝任何其它 word card 切换;(2b) parked-advance:当前卡被逃生阀 park 出局(同卡连续失败 ≥ `PARK_STREAK_THRESHOLD`=5,或 retry 轮再失败)→ 推进下一候选词;(3) just-cleared(本轮刚 cleared)→ 强制推进 `show_card → nextCard`,这就是"OK 你说对了 → 看下一个"那一刻;(4) post-clear-recovery(此前轮已 cleared 的恢复路径)。候选词分两层:先找未 cleared 且未 parked 的 fresh 词;fresh 队列耗尽后 parked 词各得一轮回头 retry(`parkRetryCardIds` 标记,进入 retry 时 streak 清零给新尝试窗口);两层都空 → **all-cleared 终态**(parked-after-retry 视为完成):`forceCardId` 停在最后一张卡不跳变,越界 show_card 静默 suppress(计数不告警),`progress_snapshot.allWordsDone=true` 驱动 client 切 reinforcement,话术由 speechCardAlign 确定性收尾(§4c)。sentence card 只允许 `sentence_<activeCard>`。LLM `attempt_assessment.result` 不再决定 cleared,仅在无 R2 命中时驱动 streak / needs_review / park。 | LLM 主观判定 close/correct 不稳定:实测同一句 "Cat." 一次判 close 一次判 correct,导致一会儿不推一会儿乱推;且 R7 强推 + LLM speech 滞后产生卡嘴错位,R-A 又造成 LLM 当回合 speech 跟卡面对不齐。R-C 把"是否推卡"完全交给服务器按字面计数判定,LLM 只负责语言反馈;同时 2 次门槛比 1 次更接近真实学习强度(小朋友说对一次可能是巧合,2 次基本能复现) |
 | ASR/TTS usage | ASR 记请求数 + 识别文本长度,TTS 记请求数 + speech 字符数 | 当前没有 provider-native ASR token/TTS usage,先保证课后报告可观测 |
-| 画布比例 | 1:1 正方形,图片区 75%(4:3),文字区 25% | 幼儿教学:图片为主角(75%),文字为锚点(25%);图片生成统一 4:3 横版(1024×768)填满图片区 |
+| 卡片呈现 | `LessonCard` 按可用空间显示方图及中英文，战斗和声音题可隐藏英文 | 同一课程资源适应不同课堂场景 |
 | 三阶段 phase 切换 | 规则驱动,`PhasedLessonController` 判定 | LLM 自主切换不可预测;规则可测、可回滚 |
 | reinforcement 静态 TTS | quiz prompt / retry hint 由 `LessonController.speakStatic` 走既有长连 TTS,不调 LLM;repeat-after-me 初次提示由旧模式 `legacy-teaching` 把 `targetText` 扩展成"完整句 → 慢速拆分 → 完整句"后播放,显示文本与 ASR 候选仍保留原始 `targetText` | 强化阶段提示语是课程数据里的确定文本,复用音频链路即可,避免额外 LLM 延迟与不可预测文案;句子跟读只播一次对儿童偏难,但无需改 TTS 协议即可用文本节奏降难度 |
 | 新标准唯一化 | 课程通过 registry(`index.ts` 的 `allCourses`)统一暴露,数量以该文件为准;旧 `transportation` / `timeNumbers` 数据与 `LessonView` fallback 已退役 | 避免长期维护两套课程路径 |
@@ -405,20 +402,20 @@ guard 抛异常时:`console.error('[guard]', guard.name, 'failed:', err)`,并用
 
 ## 8. 已知不足(指向 TODO.md 详情)
 
-> 本节针对原有按住说话课堂;Realtime 课堂的待验证项见 `docs/TODO.md`。
+> 本节针对原有按住说话课堂。Realtime 中，新词名额、换卡后的反馈、句子小错、战斗时机与收尾节奏有指令和程序提醒，真实执行效果须按 [TODO](TODO.md) 单独复核。
 
-- **课程 Session resume**:活动 session 仍是进程内 `InMemorySessionStore`,server 重启 / 刷新 / 断网后客户端旧 sessionId 依然失效,`/api/chat?action=message` 收 404 时只提示"课程已过期,回首页重新进入"(跨重启的活动 session 接管未做)。**但课堂进度自 2026-07-20 起已持久化并支持续课**:每轮 upsert `course_progress` 断点,`action=start` 从有效断点 `createSessionFromSnapshot` 恢复(`X-Resume-Info`),重进课程即回到上次阶段,见 §3.1b。
-- **LLM first-token 延迟**:首音频延迟主要瓶颈,前端无法优化(MiMo 时代实测 4 秒;现 SiliconFlow DeepSeek-V4-Flash,短 prompt 探针首 token 中位 ~2.7s,真实课堂整步中位 ~5.4s、尾部 ~14s)
+- **课程 Session resume**:活动 session 仍是进程内 `InMemorySessionStore`,server 重启 / 刷新 / 断网后客户端旧 sessionId 依然失效,`/api/chat` 的 `message` 动作收到 404 时只提示"课程已过期,回首页重新进入"(跨重启的活动 session 接管未做)。**但课堂进度自 2026-07-20 起已持久化并支持续课**:每轮 upsert `course_progress` 断点,`action=start` 从有效断点 `createSessionFromSnapshot` 恢复(`X-Resume-Info`),重进课程即回到上次阶段,见 §3.1b。
+- **首音频延迟**受服务排队、整轮生成和语音合成影响。按具体渠道、模型和测试条件读[实测数据](voice-benchmarks.md)。
 - **ASR 识别质量**:已补 targetWords hotwords;字典化 fallback 纠正已撤销(见 §「真实回归基线」)。当前由教学循环 v1.1 的 LLM `attempt_assessment` 基于 raw ASR + currentCardId + drillParts 做课堂内容错判定,真实儿童语音效果等下一节课实测
 - **Token 消耗偏高**:LLM message history 已裁到最近 12 条(约 6 轮),仍未做摘要压缩
-- **音色微调**:Tina老师2.0 当前满足,后续可做更细试听
+- **音色**随服务配置变化，听感需在实际设备上检查。
 - **VAD 自动停止**:依赖用户主动松手,无静音兜底(防"按住不放")
 - **WebSocket 重连退避**:当前重连一次,可加指数退避
 - **预加载开场白 TTS**:利用豆包 cache 让首句几乎零延迟
 
 ---
 
-## 9. Eval 设计:让 Agent 可以被量化地演化
+## 9. 课堂评估设计与报告指标
 
 EduAgent 不是一次性脚本,而是一个会持续迭代的课堂 Agent。只看单轮回复是否
 "像老师"不够,因为真实问题常发生在跨轮教学循环里:有没有推进目标词、有没有卡住、
@@ -440,14 +437,13 @@ Eval 的职责就是把这些课后人工判断沉淀成确定性、可比较、
 
 1. **确定性优先**:Eval v1 不使用 LLM-as-judge。所有指标来自 SQLite 日志、课程定义、
    `word_performance`、token usage 和 prompt input breakdown。
-2. **评估 session,不是评估孩子**:`cleared` 只表示本节课内达到两次 raw-ASR 命中后可以推进,
-   不代表长期掌握度;`needs_review` 也只是课堂内复习信号。
+2. **按模式解读本课过关**。原有课堂按累计两次 raw ASR 命中推进，Realtime 依据已提交的独立回忆判定。断点可以跨次恢复，报告的 `cleared` 和 `needs_review` 不代表长期掌握度。
 3. **面向迭代决策**:Eval 输出不是为了给一节课打总分,而是指出下一步优先级,例如
    `prompt_input_slimming`、`teaching_loop_stuck`、`speech_card_alignment` 或
    `provider_tracking`。
 4. **跨版本可比较**:同一指标口径要能用于真实课、smoke 课和历史 session。老 session 缺
    `inputBreakdown` 或 `word_performance` 时,报告应降级为空/零值,不能中断读取。
-   `rc_correct` / `rc_cleared` 缺列或 NULL(2026-07-04 前的数据)时,cleared 回退
+   原有课堂 `rc_correct` / `rc_cleared` 缺列或 NULL(2026-07-04 前的数据)时,cleared 回退
    `correct >= 2` 旧语义,并以 `clearRateSource` + `clear_rate_source_legacy` 信号显式降级,
    绝不无声混用两本账(2026-07-03 clearRate=0 假报警的教训)。
 5. **先覆盖工程可观测面**:v1 先量化运行健康、成本、教学推进和 Agent 行为风险;主观体验、
@@ -476,7 +472,7 @@ Smoke session 可以验证状态机和报告管线,但不能替代真实课样�
 
 典型决策流程:
 
-1. 真实课结束后跑 `pnpm tsx scripts/lesson-report-data.ts <session-id>`。
+1. 获准分析真实课时，指定课次 ID，按 §11 的报告命令对隔离副本做只读查询。
 2. 先看 `sessionHealth`:如果数据不完整,优先修埋点或 session 记录。
 3. 再看 `agentBehavior`:如果有 speech/card 错位、提前收尾、空回复,优先修行为正确性。
 4. 行为基本健康后看 `teachingLoop`:判断 coverage / clear rate / stuck run 是否需要改教学循环。
@@ -497,21 +493,28 @@ Smoke session 可以验证状态机和报告管线,但不能替代真实课样�
 
 ---
 
-## 11. 开发工具链 — 课后报告生成器
+## 11. 学习记录与课后诊断报告
 
-实测课后用 `/lesson-report` slash command 生成内部诊断报告,驱动迭代决策。
+`/records` 是学习记录页。诊断报告由开发工具生成，没有单独的应用页面。使用 [README 的隔离步骤](../README.md#离线开发与验证) 创建示例课后运行以下命令。将 `DATABASE_PATH` 指向对应测试库，无参数选最近课次，也可以追加课次 ID。
 
-调用链:
+```sh
+DATABASE_PATH="$work/lesson.db" pnpm exec tsx scripts/lesson-report-data.ts
+```
 
-    /lesson-report [session-id?]
-      ↓ 跑 pnpm tsx scripts/lesson-report-data.ts [session-id?]
-      ↓ 拿 JSON(基础聚合 + anomaly flags + prompt input breakdown + eval scorecard + 全部 interactions)
-      ↓ 按本地诊断模板生成 markdown
-      ↓ Write 到 docs/lesson-reports/YYYY-MM-DD-<sid8>.md(已 gitignore)
+脚本只读查询并把 JSON 输出到标准输出。[课后报告命令](../.claude/commands/lesson-report.md)给出解读与本地 Markdown 模板。原始输出含课堂内容，报告目录 `docs/lesson-reports/` 由 Git 忽略。
 
-**职责切分**:
-- **`scripts/lesson-report-data.ts`**(数据层,有单测):基础聚合 + 课程目标词 + anomaly flags(`highAvgInput` / `asrUsageNotTracked` / `ttsUsageNotTracked` / `tokensCorrupted`) + prompt input breakdown 聚合(`trackedTurns`、平均字符、最大 bucket、估算 token share) + Eval v1 scorecard。Eval v1 输出 `sessionHealth`、`costContext`、`teachingLoop`、`agentBehavior`、`nextIterationSignals`,用于量化 session 是否健康、上下文成本是否偏高、目标词覆盖/清除情况、卡住/错位/提前收尾等 Agent 行为风险,以及下一步应该优先做 prompt slimming、教学循环修复、provider tracking 还是数据完整性修复。Realtime 课另外输出 `childUtterances`（完成且结果可解析的评估回应数，含「不算」，失败重试的失败行不重复计）、`notAttempts`（有效评估序号 `n`、保存时间 `ts`、绑定屏幕目标 `targetId`、模型自述 `heard`；旧无参数工具记录的目标为 `null`）、`targetRuns`（按已保存作答的 `assessment.target_id` 连续分段，含目标、起止作答轮次、长度、correct 数和段内是否过关；课程卡看 mastered，练习题看正确作答；换目标或缺目标时断段，「不算」不进作答记录）。`childUtterances` 不含完全失败或未留存评估的语音；不能用作答数代替它。2026-11-15 起新增 `turnQuality`（原有课堂为 null）：`englishLeading` 为首个中文字前至少 4 个英文单词的老师发言数，`englishOnly` 为无中文的发言数，均排除告别和评估行；`repeatedShowCard` 检出无文字回应隔开的重复同卡出卡，旧记录无 id 或含未知 id 时为 null；`praiseMismatch`／`correctionMismatch` 对照已保存作答的判定与第一条完整回话，去掉句首英文后分别数错误赞对、正确却纠错，赞对统计排除“对，你是在说／试着说”及作答前老师明确要求的词首片段跟读（close，含换卡续答），纠错识别包含过程播报后的“差一点”等，附 `praiseMismatchTurns`／`correctionMismatchTurns` 作答轮次；`selfNarration` 按发言计“我听到了”“我先听一下”“我来想想”“我先……然后……”“我来帮你……然后……”及切换卡片等过程播报，排除告别和评估；提前收尾检测包含“先停在这里”独立句和“下次可以继续”；`stoppingTalk` 数说了先停、待会儿、等会儿或下次我们却没出卡的发言，告别不计；`firstCues` 按每张词卡首次出卡后第一条有文字发言是否含目标英文记录 `{cardId, modelled}`，对照新词使用。重复话术比较前按同一 4 词规则去掉句首英文，中文主体仍逐字比较，纯英文保持原样，不做模糊匹配。新增 Realtime 信号 english_leading（warn，大于 0）、repeated_show_card（info，大于 0）、praise_mismatch（warn，不少于 2）。原有课堂既有字段保持原样。pure 函数 `buildReport(db, sessionId, courseLoader)`,接受依赖注入。
-- **报告撰写层**:基于 raw `interactions` 判断 ASR 误识 / 话术循环卡死;项目只跟踪数据脚本,本地 agent prompt 不进入 public repo。
+`buildReport(db, sessionId, courseLoader)` 聚合课次、课程目标、逐轮交互和异常标记。`eval` 分为 `sessionHealth`、`costContext`、`teachingLoop`、`agentBehavior`、`nextIterationSignals`。结束时间可由中途提交刷新，另看 `endedGracefully` 判断是否正常下课。
+
+| 复核问题 | 读取字段和边界 |
+| --- | --- |
+| 原有课堂的词卡与话术是否一致 | 对照 `interactions` 的转写、最终话术和动作。`promptInputBreakdown` 分解上下文输入。检查 `highAvgInput`、`asrUsageNotTracked`、`ttsUsageNotTracked` 和 `tokensCorrupted` |
+| Realtime 中老师回应和孩子开口各有几次 | `responses` 逐条保留，`responseStats` 分开统计老师和评估。`childUtterances` 只计已完成且可解析的评估，失败重试的失败行不重复计。包括 `not_attempt`，遗漏或完全失败的语音不能还原 |
+| 哪些话没有算作答 | `notAttempts` 的 `n` 是有效评估的序号，`ts` 是保存时间，`targetId` 是开口时绑定目标，`heard` 是模型自述。兼容旧工具名，缺 ID 时保留未知 |
+| 是否困在同一张卡 | `targetRuns` 按连续保存的 `assessment.target_id` 分段。目标改变或缺失时断段，非作答不进作答表。课程卡看 `mastered`，练习题看答对。原有课堂另有基于动作的检测 |
+| 出卡、示范和反馈是否值得复查 | Realtime 的 `turnQuality` 含 `firstCues`、`repeatedShowCard`、`praiseMismatch`、`correctionMismatch` 和对应问题轮次。缺可靠卡 ID 时重复出卡为 `null`。对照词首片段要求和换卡前后的完整发言。原有课堂的 `turnQuality` 为 `null` |
+| 是否常用英文开头、自述操作或提前告别 | `englishLeading` 看首个中文前至少四个英文词，`englishOnly` 看纯英文。`selfNarration`、`stoppingTalk` 和提前收尾检测是复核线索，不能当成教学效果结论 |
+
+令牌用量缺失、缺少费率和实际账单分别处理。具体匹配规则与旧课兼容见 `scripts/lesson-report-data.ts`、同名测试和报告模板。
 
 **报告范围**:只产出**工程信号**(ASR 误识 / 话术循环 / token / 埋点),教学策略类观察只列不评判。
 
@@ -526,7 +529,7 @@ Smoke session 可以验证状态机和报告管线,但不能替代真实课样�
 /lesson/[id]               课堂  · IntroFrame / LessonMandalaV2 / ReinforcementFlow
 /lesson/[id]/done          下课庆祝  · DoneCelebrateFrame
 /records                   学习记录  · RecordsPage(当前孩子)
-/settings                  设置      · AI 老师与语音 / 麦克风 / 孩子 / 关于
+/settings                  AI 老师 / Realtime / 语音 / 麦克风 / 孩子 / 关于
 /onboarding                首次引导  · 独立全窗口,不挂主工具栏
 ```
 
@@ -537,19 +540,19 @@ Smoke session 可以验证状态机和报告管线,但不能替代真实课样�
 | `src/components/shell/*` / `src/app/(main)/layout.tsx` | 常驻主导航与孩子切换；内容 template 单独动画 |
 | `src/components/ui/{Button,Tag,ProgressBar,Banner,Skeleton,EmptyState,PushToTalkPill,ErrorBoundary}.tsx` | G 基础组件、六状态按住说话条和根错误页 |
 | `src/components/home/{CourseHome,LearnerPicker,HomeWordCard}.tsx` | 分组课程列表、详情图片墙、可复用单词卡、孩子选择和读取状态 |
-| `src/components/settings/{VoiceSettingsPanel,useSettingsDraft,MicSection,LearnersSection,AboutSection}` | 设置四分区、凭据草稿、连接测试和保存后的退出码 75 |
+| `src/app/(main)/settings/SettingsClient.tsx` 与 `src/components/settings/` | 设置六分区、凭据草稿、连接测试和保存后的退出码 75 |
 | `src/components/onboarding/OnboardingScreen.tsx` / `src/lib/onboarding-entry.ts` | 三步首次引导和首页进入条件 |
 | `src/components/lesson/{IntroFrame,LessonMandalaV2,QuizPickWordFrame,ReinforceFrame,ReinforcementFlow,DoneCelebrateFrame}.tsx` | G 课堂四段与共享的下课 view 层，保留控制器与 phase 状态机 |
 | `src/components/lesson/{LessonToolbar,LessonCard,SubtitleLog}.tsx` | 独立课堂工具栏、共用大卡片、视图层累积字幕；大卡片在 Realtime 课堂里还承担词卡声音的展示（见下文「词卡声音」） |
 | `src/lib/voice/page-audio.ts` | 页面唯一的 `AudioContext`、按 URL 缓存解码、`playCardSound`；单词大战音效和词卡声音共用 |
 | `src/components/lesson/useStaticPromptSpeech.ts` | 强化 quiz 静态 TTS 播放与解锁 gate |
-| `src/components/lesson/battle/{battle-state,BattleStage,BattleSummary,monsters,sfx}` / `src/lib/word-battle-pref.ts` | 单词大战(Realtime 学词阶段的战斗场景),见下文「单词大战」 |
-| `src/components/records/{RecordsPage,CourseWordsSheet,Heatmap,useLearningRecords,WordMastery}.tsx` | 当前孩子学习记录、居中课程单词墙浮层、正方形热力图、并行读取与请求隔离；下课页逐词表仍用 WordMastery |
+| `src/components/lesson/battle/` / `src/lib/word-battle-pref.ts` | 单词大战(Realtime 学词阶段的战斗场景),见下文「单词大战」 |
+| `src/components/records/` 与 `useLearningRecords` | 当前孩子学习记录、居中课程单词墙浮层、正方形热力图、并行读取与请求隔离；下课页逐词表仍用 WordMastery |
 | `src/components/lesson/DoneLesson.tsx` | 课堂内和独立下课路由共用的数据加载与导航；当前孩子在本课程没有开课记录（`timesStarted === 0`）时，只提示开始上课，不显示庆祝 |
 | `src/app/not-found.tsx` | 未知地址:麻吉、`EmptyState`、「找不到这个页面」、「回到课程」 |
 | `src/lib/progress.ts` / `stats.ts` | 纯聚合(SQL 全部下沉到 `db/queries.ts`,这里只对返回行做 JS 整形) |
 | `src/app/api/{progress,sessions,stats}/route.ts` | 三个只读聚合 API;请求开始先 `ensureDatabaseInitialized()` 支持 fresh DB |
-| `scripts/smoke-pages.ts` | `pnpm run smoke` 起 dev server + 探 4 页面 + 4 API |
+| `scripts/smoke-pages.ts` | `pnpm run smoke` 起 dev server + 创建测试档案，检查 6 个页面、课程目录与 3 个学习数据接口 |
 | `scripts/lesson-smoke.ts` | `pnpm smoke:lesson` 先用 Chrome 验证 push-to-talk 按钮 / Space 持按保持 recording,再用 `/api/chat` 文本脚本验证 teacher agent 状态机与 speech/show_card 一致性 |
 
 ### 单词大战(2026-11-10)
@@ -583,9 +586,17 @@ Smoke session 可以验证状态机和报告管线,但不能替代真实课样�
 
 ### 本地孩子档案(2026-10-24)
 
-档案只区分学习进度，无登录或角色。首页无档案时引导去设置页新建，单个档案自动选中，多个可切换；当前 id 存 localStorage，读写失败回到选择流程。设置页以独立 `LearnersSection` 管理新建、改名、删除；删除必须输入孩子名字二次确认。学习记录页直接打开，只显示当前孩子统计，不再承担设置功能；未选中孩子时就地列出档案供选择，没有档案时引导去设置页新建。
+档案只区分本机进度，无登录或角色。单个档案自动选中，多个档案按 `eduagent.currentLearnerId` 匹配，找不到时展示选择器。存储不可用时仍可在当前页操作。设置页的 `LearnersSection` 负责新建、改名和输入名字确认删除。
 
-`/api/learners` 提供 GET 列表、POST `{name}`、PATCH `{id,name}`、DELETE `{id}`；写请求复用设置接口的回环 Origin 校验。删除在单事务内先删 interaction / word performance，再删断点、课次和档案；被删孩子的在途会话不能再提交。
+| 无档案时的入口 | 实际去向 |
+| --- | --- |
+| 首页自动判断，前两步已满足或跳过，档案可读且尚未跳过建档 | `/onboarding?step=3` |
+| 跳过建档后在首页点「添加第一个孩子」 | 清除 `eduagent:onboarding-skip-child`，返回 `/onboarding?step=3` |
+| 学习记录空态、顶栏孩子菜单或原生菜单新增 | `/settings#learner-name` |
+
+档案读取失败与列表为空分别处理。跳过引导只影响当前 origin 的进入判断，开课仍要有有效档案、麦克风权限和所选模式配置。
+
+`/api/learners` 提供 GET 列表、POST `{name}`、PATCH `{id,name}`、DELETE `{id}`；写请求复用设置接口的回环 Origin 校验。删除在单事务内先删 interaction / word performance / realtime_responses，再删断点、课次和档案；被删孩子的在途会话不能再提交。
 
 数据模型 v5：`learners(id TEXT PRIMARY KEY, name TEXT NOT NULL, avatar TEXT, created_at TEXT NOT NULL)`；`lesson_logs.learner_id` 关联孩子，`interaction_logs` / `word_performance` 继续经 `lesson_id` 关联，不重复保存归属；`course_progress` 重建为 `(learner_id, course_id)` 复合主键。旧库有记录时创建「宝贝」并迁移课次及原断点，空库不创建默认档案。迁移沿用事务和 PRAGMA 检查，丢失 migration marker 后重跑仍保留已有归属。
 
@@ -598,7 +609,7 @@ fetch /api/courses    → 首页 CourseHome 分组列表与 6×2 单词图片墙
 fetch /api/progress?learnerId   → CourseHome / RecordsPage / DoneLesson(首页与下课已会按 masteryStars ≥ 2 计算，列表进度保持断点比例)
 fetch /api/sessions?learnerId   → RecordsPage 最近课次与下课页本课时长(记录页和下课页请求 limit=50，接口默认仍为 10)
 fetch /api/stats?learnerId      → RecordsPage 总时长/课次、lastDays 91 天热力图、last7Days 最近七天分钟
-voice WS / SSE        → 上课页(PhasedLessonController 包装 LessonController)
+Classroom 事件        → 课堂视图，原有课堂走 WS 与 SSE，Realtime 走 WebRTC 与 HTTP/SSE
 ```
 
 `useLearningRecords` 并行读取进度和课次；只有学习记录页显式启用统计请求。下课页不受统计接口故障影响，进度或课次请求失败仍显示可重试的错误。
@@ -609,15 +620,14 @@ voice WS / SSE        → 上课页(PhasedLessonController 包装 LessonControll
 
 ### Mastery 派生
 
-```ts
-masteryStarsFromRatio(correct, attempts):
-  attempts === 0      → 0
-  ratio >= 0.9        → 3
-  ratio >= 0.6        → 2
-  ratio > 0           → 1
-```
+| 单词累计表现 | 星级 |
+| --- | --- |
+| 无尝试或正确次数为零 | 0 |
+| 正确率大于 0 且低于 60% | 1 |
+| 60% 至不足 90% | 2 |
+| 至少 90% | 3 |
 
-`buildProgressSnapshot` 跨多 lesson SUM(attempts/correct),`lastPracticed` 取 `MAX(start_time)`。
+`buildProgressSnapshot` 按当前孩子与课程分别累计 `correct` 和 `attempts` 后计算比率，`lastPracticed` 取 `MAX(start_time)`。`progressPercent` 按断点中仍属于当前课程的过关词与已过题合计，除以全部词与题的数量后四舍五入，已完成直接返回 100。星级、过关、收藏和本次课结束分开判断。
 
 ### Reduced-motion 策略
 
@@ -627,13 +637,13 @@ masteryStarsFromRatio(correct, attempts):
 
 P0 临时 ShellSpike、shell-spike 路由与 native 材质开关已由正式 CSS 外壳替代。`src/app/(main)/layout.tsx` 常驻 Toolbar（52px，红绿灯 x16/y19）、SegmentedControl、LearnerSwitcher，路由包含首页、`/records` 与设置，旧 `/journal`、`/parents` 已删除。切 tab 只由组内 template 对内容做 150ms 淡入和 4px 位移，课堂及下课独立全窗口。首页由 P3 替换为列表/详情，记录由 P4 合并重做，设置暂留原表单；首页原右上浮层由工具栏替代；现有麦克风首次引导移至独立 `/microphone` 路由，不挂主工具栏；完整三步引导留 P5。
 
-G 设计令牌与原 CC 令牌共存；中文与界面标题使用系统字体，英文词汇使用已打包 Fredoka，旧字体文件留待 P6 清理。新组件使用 lucide-react 线性图标。UI primitives 包括 Button、Tag、ProgressBar、Banner、Skeleton、EmptyState、六状态 PushToTalkPill。全局限制拖选、图片拖动、回弹、网页右键菜单，输入和说明可复制；输入右键保留原生编辑菜单，键盘焦点紫色环，降低透明度时工具栏和玻璃面板使用不透明浅色底。
+G 设计令牌与原 CC 令牌共存；中文与界面标题使用系统字体，英文词汇使用已打包 Fredoka，项目本地字体仅保留 Fredoka。新组件使用 lucide-react 线性图标。UI primitives 包括 Button、Tag、ProgressBar、Banner、Skeleton、EmptyState、六状态 PushToTalkPill。全局限制拖选、图片拖动、回弹、网页右键菜单，输入和说明可复制；输入右键保留原生编辑菜单，键盘焦点紫色环，降低透明度时工具栏和玻璃面板使用不透明浅色底。
 
 孩子选择仍存 localStorage；同页切换通过 `eduagent:learner-change` 通知首页/记录/工具栏更新，首页根据已读列表同步默认选择时不广播切换。并行的 renderer 档案读取共用一个进行中的 `GET /api/learners`，不缓存已完成的结果；档案写入后不再复用旧请求，设置页仍通过 `eduagent:profiles-change` 更新主壳工具栏。原生菜单支持 ⌘, 与 ⌘1/2/3、孩子切换、新建档案、日志目录、全屏和标准编辑/窗口操作。About 面板由 `app.setAboutPanelOptions` 设置名称/版本/介绍，macOS 图标来自 bundle。
 
 窗口 normal bounds 和全屏状态存 userData/window-state.json，200ms 合并 move/resize/fullscreen 写入，close 同步原子替换；启动验证数字、最小尺寸和显示器可见性，损坏或离屏回到默认居中。未改变 origin、权限申请、崩溃恢复和语音/agent/chat 契约。
 
-课堂在 P2 使用自身 52px `LessonToolbar`，不显示主 tab；独立下课路由由 `lesson/[id]/done/layout.tsx` 暂留 P1 原生拖动留位，内容留给 P4。
+课堂使用独立 `LessonToolbar`。独立下课路由使用主工具栏，课堂内完成时保留课堂工具栏。
 
 
 ### UI 重构 P2 课堂视图（2026-10-25）
@@ -652,7 +662,7 @@ G 设计令牌与原 CC 令牌共存；中文与界面标题使用系统字体�
 
 `CourseHome` 使用 232px 可滚动纯文字课程侧栏，按 completed / hasResume / timesStarted 分为接着学、学完了、新课；全部注册课程可选。右侧显示课程事实、单词掌握比例、最近练习时间和 6×2 图片墙。已会按当前词卡 masteryStars ≥ 2 计算，不使用 API 的 3 星 masteredWords 或会话 clearedCardIds；上次取 lastPracticed 最大有效值，按本地日历显示今天/昨天/日期与时间，未上过不显示。单词图片随格子高度 cover，英文单行省略，卡片不响应点击。
 
-显式选课保存为 `eduagent.selectedCourse.<learnerId>`，无有效记忆时优先接着学首课；切换孩子重新挂载并读取该孩子的进度，取消旧请求结果。多档案未选时显示具名选择面板，无档案保持设置建档入口。课程/进度未完成读取显示骨架，任一读取失败显示可重试错误，空目录单独显示空状态。主按钮按断点取名：有可续断点为继续上课，已完成课程为从头复习（原有 start 不恢复已完成断点，自动开启复习），其余（新课、只听过开场白）为开始上课，均复用既有 learnerId 路由和续课能力。有可续断点的课另有次按钮从头复习（`fresh=1`，见 §3.1b）。
+显式选课保存为 `eduagent.selectedCourse.<learnerId>`，无有效记忆时优先接着学首课；切换孩子重新挂载并读取该孩子的进度，取消旧请求结果。多档案未选时显示具名选择面板，无档案时按上面的入口表跳转。课程/进度未完成读取显示骨架，任一读取失败显示可重试错误，空目录单独显示空状态。主按钮按断点取名：有可续断点为继续上课，已完成课程为从头复习（原有 start 不恢复已完成断点，自动开启复习），其余（新课、只听过开场白）为开始上课，均复用既有 learnerId 路由和续课能力。有可续断点的课另有次按钮从头复习（`fresh=1`，见 §3.1b）。
 
 原生菜单监听根 Menu 的 menu-will-show：Electron 45 的 Cocoa controller 在应用子菜单打开时向根 model 发事件。与加载/导航/聚焦刷新共用固定本地读取，无新增 IPC。macOS tracking 期间结构重建会延迟到菜单关闭，所以额外观察当前 renderer 的固定 /api/learners 请求完成事件，提前同步同页档案和选择变化；只读 Node fetch 不经过该 session，不产生循环。异步读取失败保留旧菜单供下次恢复。
 
@@ -666,9 +676,9 @@ G 设计令牌与原 CC 令牌共存；中文与界面标题使用系统字体�
 
 ### P5 设置与首次引导（2026-10-25）
 
-`/settings` 仍在主外壳内，左侧 232px 分区为「AI 老师与语音」「麦克风」「孩子」「关于」，右侧内容最宽 760px。页内不再放「回首页」和「设置」大标题。凭据表单、打码、空值保留、Web 只读、`POST /api/settings` 与退出码 75 的语义不变。连接测试结果按 AI 老师 / 听写 / 发音 显示「未测试」「正常」或失败原因，不回显 Key。ASR/TTS Resource ID 和音色收在「高级」里。删除孩子仍是页内输入名字确认，不用浏览器 `confirm()`。
+`/settings` 仍在主外壳内，左侧 232px 分区为「AI 老师」「Realtime」「语音」「麦克风」「孩子」「关于」，右侧内容最宽 760px。页内不再放「回首页」和「设置」大标题。凭据表单、打码、空值保留、Web 只读、`POST /api/settings` 与退出码 75 的语义不变。连接测试结果按 AI 老师 / 听写 / 发音 显示「未测试」「正常」或失败原因，不回显 Key。ASR/TTS Resource ID 和音色收在「高级」里。删除孩子仍是页内输入名字确认，不用浏览器 `confirm()`。
 
-`/onboarding` 是主外壳之外的全窗口三步引导，自带 52px 标题栏。第 1 步填写 LLM API Key、服务地址、豆包 App ID 和 Access Key，模型和资源 ID 继续用服务端默认值。引导中的保存会在 POST 之前写 `eduagent:onboarding-resume=2`，失败则清掉；Electron 重启后仍 `loadURL` 到 `/`，首页读到标记后进入第 2 步。第 2 步复用 `MicSection` 的试录和音量条。第 3 步标题是「建第一个孩子档案」。每步都可以「以后再说」。`VOICE_MOCK` 或已配置时第 1 步视为完成。首页在未配置、麦克风尚未询问、或没有孩子档案时分别进入对应步骤；设置读取失败则直接显示首页。旧 `/microphone` 路由已删除。孩子选择器底部不再放「设置」，空档案标题为「还没有孩子档案」。原生菜单「新建孩子档案」仍打开 `/settings#learner-name`。preload 没有新增方法。
+`/onboarding` 是主外壳之外的全窗口三步引导，自带 52px 标题栏。第 1 步配置原有课堂的模型渠道和豆包语音，支持新版 API Key 与旧版 App ID / Access Key。Realtime 凭据在设置里单独填写。第 2 步的按住说话说明仅适用于原有课堂。引导中的保存会在 POST 之前写 `eduagent:onboarding-resume=2`，失败则清掉；Electron 重启后仍 `loadURL` 到 `/`，首页读到标记后进入第 2 步。第 2 步复用 `MicSection` 的试录和音量条。第 3 步标题是「建第一个孩子档案」。每步都可以「以后再说」。`VOICE_MOCK=true` 或任一模式已配置时第 1 步视为完成。首页在未配置、麦克风尚未询问、或没有孩子档案时分别进入对应步骤；设置读取失败则直接显示首页。旧 `/microphone` 路由已删除。孩子选择器底部不再放「设置」，空档案标题为「还没有孩子档案」。原生菜单「新建孩子档案」仍打开 `/settings#learner-name`。preload 没有新增方法。
 
 ---
 
@@ -702,12 +712,12 @@ speech/actions 是未提交预览，`progress_snapshot`/`done` 与 quiz `{ok:tru
 
 **未配置状态**
 - `config.ts` 的 `isConfigured()` 直接读 `process.env`:`VOICE_MOCK=true` 视为已配置;否则要求 LLM key(`LLM_API_KEY`)、两个 Resource ID,以及当前鉴权方式的凭据。`apikey` 要 `DOUBAO_API_KEY`;`legacy` 要 `DOUBAO_APP_ID` 和 `DOUBAO_ACCESS_KEY`。`DOUBAO_AUTH_MODE` 只认这两个值,缺省或其它值时按「有 API Key → 新版,否则有 App ID 或 Access Key → 旧版,都没有 → 新版」推断,这样已有 `.env.local` 不用改也能上课。`getConfig()` 缺凭据不再抛错,server 照常启动。
-- 未配置时 `POST /api/chat` 返回 HTTP 503 + `{ code: 'NOT_CONFIGURED' }`;语音 WS upgrade 在 `guardUpgrade()`(`voice/upgrade-guard.ts`,先验 Origin 再验配置)里直接回 HTTP 503 并关闭 socket。前端:首页加载时 `GET /api/settings` 发现未配置且没有跳过,进入 `/onboarding` 第 1 步;设置读取失败时首页照常打开。`LessonController.start` 收到 NOT_CONFIGURED 仍跳 `/settings`。
+- 未配置时 `POST /api/chat` 返回 HTTP 503 + `{ code: 'NOT_CONFIGURED' }`;语音 WS upgrade 在 `guardUpgrade()`(`voice/upgrade-guard.ts`,先验 Origin 再验配置)里直接回 HTTP 503 并关闭 socket。前端:首页加载时 `GET /api/settings` 发现两个模式都未配置且没有跳过,进入 `/onboarding` 第 1 步;设置读取失败时首页照常打开。`LessonController.startLesson` 收到 NOT_CONFIGURED 仍跳 `/settings`。
 
 **Settings API**(`src/app/api/settings/`)
-- `GET /api/settings` -> `{ mode: 'app'|'web', configured, mock, values }`。`values.llmChannels[].apiKey`、`doubaoApiKey`、`doubaoAppId`、`doubaoAccessKey` 打码(末 4 位,长度 ≤8 只给 `••••`),其余原样。Web 模式没有 key 时展示一条 SiliconFlow 预设渠道(id `env-llm`);有 `LLM_API_KEY` 时渠道名取 `LLM_PROVIDER` 对应的类型名。豆包鉴权方式与 Web env 用同一套推断。
-- `POST /api/settings`:仅 App 模式(web 模式 403 `WEB_MODE_READONLY`)。zod 校验渠道列表(1–20 条、id 唯一、当前 id 必须在列表里)。每条渠道的 `apiKey` 按渠道 id 合并:提交打码值或空串保留该 id 已保存的 key,新 id 不继承别的渠道的 key。`doubaoApiKey` 与旧版 App ID / Access Key 同样:打码或空串保留原值。同目录临时文件(0600)写完 rename,再 chmod 0600。返回 200 后 400ms 以**退出码 75** 退出。日志只记当前渠道的 provider 和 `doubaoAuth`,不记 key。
-- `POST /api/settings/test`:`scope` 为 `channel` 时只测 `channelId` 那一条(不必是当前渠道),请求体带该渠道的 provider 附加参数,成功原因形如「正常 · 首字 1.2s · 整轮 3.4s」(首字只认 `delta.content` 或一次性 JSON 的 `message.content`);`scope` 为 `voice` 只测豆包 TTS/ASR,请求头按提交的 `doubaoAuthMode` 走同一套鉴权构造(新版只有 `X-Api-Key`,旧版 ASR/TTS 头名不同);`scope` 缺省或 `all` 测当前渠道加语音。打码字段回退已保存值,空的地址/模型用该类型预设补齐。LLM 失败额外返回稳定 `code`,与课堂共用 `classifyLlmFailure` 的中文原因并附 HTTP 状态,例如「余额不足:请到模型服务商控制台充值后再试(HTTP 402)」。豆包原因与错误码保持原契约;不回显、不记录 key。
+- `GET /api/settings` -> `{ mode: 'app'|'web', configured, realtimeConfigured, realtimeTurnMode, mock, values }`。`values.llmChannels[].apiKey`、`openaiApiKey`、`doubaoApiKey`、`doubaoAppId`、`doubaoAccessKey` 打码(末 4 位,长度 ≤8 只给 `••••`),其余原样。Web 模式没有 key 时展示一条 SiliconFlow 预设渠道(id `env-llm`);有 `LLM_API_KEY` 时渠道名取 `LLM_PROVIDER` 对应的类型名。豆包鉴权方式与 Web env 用同一套推断。
+- `POST /api/settings`:仅 App 模式(web 模式 403 `WEB_MODE_READONLY`)。zod 校验渠道列表(1–20 条、id 唯一、当前 id 必须在列表里)。每条渠道的 `apiKey` 按渠道 id 合并:提交打码值或空串保留该 id 已保存的 key,新 id 不继承别的渠道的 key。`openaiApiKey`、`doubaoApiKey` 与旧版 App ID / Access Key 同样:打码或空串保留原值。同目录临时文件(0600)写完 rename,再 chmod 0600。返回 200 后 400ms 以**退出码 75** 退出。日志只记当前渠道的 provider 和 `doubaoAuth`,不记 key。
+- `POST /api/settings/test` 依赖 `scope`。课堂 mock 开关不能用来隔离原有课堂的独立连接探测，离线测试须使用本地替身。`realtime` 在 mock 下明确返回离线演示，真实模式建立会话但不生成回应。`scope` 为 `channel` 时只测 `channelId` 那一条(不必是当前渠道),请求体带该渠道的 provider 附加参数,成功原因形如「正常 · 首字 1.2s · 整轮 3.4s」(首字只认 `delta.content` 或一次性 JSON 的 `message.content`);`scope` 为 `voice` 只测豆包 TTS/ASR,请求头按提交的 `doubaoAuthMode` 走同一套鉴权构造(新版只有 `X-Api-Key`,旧版 ASR/TTS 头名不同);`scope` 缺省或 `all` 测当前渠道加语音。打码字段回退已保存值,空的地址/模型用该类型预设补齐。LLM 失败额外返回稳定 `code`,与课堂共用 `classifyLlmFailure` 的中文原因并附 HTTP 状态,例如「余额不足:请到模型服务商控制台充值后再试(HTTP 402)」。豆包原因与错误码保持原契约;不回显、不记录 key。
 - **CSRF**:两个 POST 都经 `rejectBadOrigin()`,`Origin` 必须是 `http://localhost:<PORT>` 或 `http://127.0.0.1:<PORT>`;**缺失也拒绝**(与 WS 允许缺失的规则不同),返回 403。
 
 **退出码 75 重启约定**:server 保存设置后以 75 退出;`desktop/main.js` 的 utilityProcess `exit` 回调见 75 就用同样的 env 重启子进程,端口就绪后 `loadURL` 重新加载窗口。非 0 且非 75 退出自动恢复一次,再崩溃则显示含日志路径的错误页;恢复期间显示本地重启页,详见下方「桌面版」。`desktop/main.js` 的 `setWindowOpenHandler` / `will-navigate` 把站外 http(s) 链接交给系统浏览器,其余导航一律拦截。
@@ -732,7 +742,7 @@ speech/actions 是未提交预览，`progress_snapshot`/`done` 与 quiz `{ok:tru
 
 **页面缩放（2026-11-15）**：窗口创建时设置 setZoomFactor(1)，每次主文档 did-finish-load 时重置因子；before-input-event 继续拦截 Cmd/Ctrl 的加号、等号、减号、0 及对应键码，窗口状态保存不变。Electron 45 默认 visual zoom 范围为 1–1，应用不再调用 setVisualZoomLevelLimits。原调用在首个 live render frame 出现前先保存设置但 Promise 以“Render frame was disposed”拒绝，同一错误文本也用于 frame 已销毁的情况；移到加载完成后，如紧接着导航，renderer 确认仍可能被丢弃并产生误报警。依据：[Electron API](https://www.electronjs.org/docs/latest/api/web-contents#contentssetvisualzoomlevellimitsminimumlevel-maximumlevel)、[45.0.0 ElectronBrowserClient::OverrideWebPreferences](https://github.com/electron/electron/blob/v45.0.0/shell/browser/electron_browser_client.cc)、[WebContents::SetVisualZoomLevelLimits、MainFrameRenderer 和 AckCallback](https://github.com/electron/electron/blob/v45.0.0/shell/browser/api/electron_api_web_contents.cc)、[WebFrameMain::GetFrameApi](https://github.com/electron/electron/blob/v45.0.0/shell/browser/api/electron_api_web_frame_main.cc)。dev 与打包 e2e 测量 pinch 的 visualViewport.scale 和布局缩放的 getZoomFactor，dev e2e 另检查导航、可实际缩放的正对照及 8 个快捷键。Playwright CDP keyboard 会绕过 before-input-event，快捷键检查用 webContents.sendInputEvent。
 
-**数据与日志**:`app.getPath('userData')`(通常 `~/Library/Application Support/EduAgent/`)下保存 `settings.json`、`eduagent.db` 和 `logs/server.log`;日志启动时超过 5 MiB 轮转为 `server.log.1`,保留一份。关于区块与 App 菜单均可经 `shell.openPath` 打开日志目录。Key 仍由 server 从 settings 文件映射到 env,见上方 Phase 1 节。
+**数据与日志**:`app.getPath('userData')`(通常 `~/Library/Application Support/EduAgent/`)下保存 `settings.json`、`eduagent.db` 和 `logs/server.log`;日志启动时超过 5 MiB 轮转为 `server.log.1`,保留一份。关于区块与 App 菜单均可经 `shell.openPath` 打开日志目录。Key 仍由 server 从 settings 文件映射到 env,见 §14。
 
 **开发与打包**:`pnpm app:dev` 启动本机 `pnpm dev`(优先 3000,占用则改空闲端口),Electron 通过 `EDUAGENT_DEV_URL` 指向该 dev server,不依赖 staged server 或安装包。启动脚本负责清理其 dev 进程组,普通 `pnpm dev` 行为不变。`pnpm app:release`(兼容入口 `pnpm app:pack`)经 `desktop/scripts/release.mjs` 完成 stage → electron-builder dir → 专用钥匙串自签名与 codesign 校验 → dmg。版本从根 `package.json` 注入打包 metadata,文件名为 `EduAgent-<version>-<arch>.dmg`;保留 `EnableNodeCliInspectArguments` fuse 以支持 Playwright。证书步骤见 [mac-signing.md](mac-signing.md)。`pnpm app:e2e` 在临时 userData + VOICE_MOCK 或本地 fake server 下执行;只有 `EDUAGENT_TEST=1` 时 `EDUAGENT_TEST_MIC_STATUS=granted|denied|not-determined` 才覆盖 native 状态,未询问时点允许会在该测试进程内变为 granted。截图默认写到 `desktop/dist/evidence`,设 `EDUAGENT_E2E_EVIDENCE_DIR=<目录>` 可改写到别处(只验证现有构建、不改动 `desktop/dist` 时用)。
 
@@ -750,7 +760,7 @@ speech/actions 是未提交预览，`progress_snapshot`/`done` 与 quiz `{ok:tru
 
 ## 16. 课堂视图的意图接口(2026-10-29)
 
-课堂页面通过 `voice/classroom.ts` 的 Classroom 接口订阅状态、字幕、卡片、阶段、保存中的练习、带来源的练习结果和统一的答题结果（`answer-result`，见 §18；目前只有 Realtime 发出，原有课堂不发），发送介绍、重讲、录音、呈现题目及点击答案等意图。`interaction` 区分按住说话（原有）与自然对话（Realtime）；自然对话视图显示对话状态和暂停麦克风按钮，并在渲染后上报 `presented`。入口按开课前选择构造 LegacyClassroom 或 RealtimeClassroom，整堂课模式固定。它组合既有 LessonController 和 PhasedLessonController，保留旧阶段策略。既有原始协议与 ASR/TTS 管线不变。
+课堂页面通过 `voice/classroom.ts` 的 Classroom 接口订阅状态、字幕、卡片、阶段、保存中的练习、带来源的练习结果和统一的答题结果（`answer-result`，见 §18；目前只有 Realtime 发出，原有课堂不发），发送介绍、重讲、录音、呈现题目及点击答案等意图。`interaction` 区分按住说话（原有）与自然对话（Realtime）；自然对话视图显示对话状态和暂停麦克风按钮，并在渲染后上报 `presented`。入口按开课前选择构造 LegacyClassroom 或 RealtimeClassroom，整堂课模式固定。LegacyClassroom 组合既有 LessonController 和 PhasedLessonController，保留旧阶段策略。既有原始协议与 ASR/TTS 管线不变。
 
 LegacyClassroom 拥有旧重讲提示词、句子 ASR 匹配、候选句、静态题目话术、保存后重试计数及已清词不可重看的过滤。共享组件不读取 asr-final 来判跟读，不提交模型口头表扬为成绩，也不写 raw LLM 指令。选词仍按课程客观答案确定显示；保存及下一题决定来自控制器的 quiz-result。保存失败留在同题、重试不提前累计，旧模式第三次错误仍按原规则前进。已经通过的非连续题目在续课中被跳过；无待做练习时触发完成出口。
 
@@ -782,9 +792,22 @@ WebSocket 实验将 24 kHz PCM 直接送入 Realtime，比较单次语音回应�
 
 ## 18. Realtime 自然对话课堂(2026-10-29)
 
+### 课堂与恢复路径
+
+```text
+浏览器 start → 服务端校验档案与断点，建立会话 → connect 返回 SSE
+真实模式   → 协商 SDP，浏览器经 WebRTC 收发音频，服务端经 sideband 接收事件
+模拟模式   → mock-speech 与本地提供方模拟事件，无真实 WebRTC
+视图 presented → 绑定开口时的目标 → 老师回应与静默评估可并行
+工具执行或作答 → 校验归属与目标 → 事务提交 → revision 回执 → 视图更新
+退出或通话失败 → 释放媒体与事件流，结束服务端会话 → 重进时读取已提交断点
+```
+
+`realtime-protocol.ts` 定义请求和事件。`start` 返回会话信息，`connect` 返回的 SSE 以 `answer` 开始。应用操作失败可以按界面提示重试，选图重试复用原 `turnId`。提供方或事件流致命错误结束当前通话，按「重新进入课堂」回到预告。重新开课会建立新会话，期间没有自动改用另一种模式。设置类错误引导至 `/settings#realtime`。
+
 开通 Realtime 通话时，HTTP 429 的结构化错误 `error.code` 或 `error.type` 为 `insufficient_quota` 则保留为 `REALTIME_INSUFFICIENT_QUOTA`，课堂提示到 OpenAI 控制台检查余额和账单；其他 429（含空或无法解析的正文）仍为 `REALTIME_RATE_LIMITED`。不回显或记录提供方错误正文。
 
-上文豆包 WS 与文本 agent 时序属于原有模式，原有课堂仍按住说话。Realtime 模式在 `RealtimeClassroom`（`interaction = 'conversation'`）内实现同一 Classroom 接口，开课后自然全双工：常开麦、提供方自动划轮、外放模式关闭时孩子随时插话。首版的按住说话＋HTTP 整段上传 PCM＋服务端串行 turn 已被替换，不保留为第三种子模式。
+上文豆包 WS 与文本 agent 时序属于原有模式，原有课堂仍按住说话。Realtime 模式在 `RealtimeClassroom`（`interaction = 'conversation'`）内实现同一 Classroom 接口，开课后常开麦，默认由提供方自动划轮。外放模式默认开启，老师说话时暂停收音。关闭外放模式后允许插话，实验性手动划轮另见下文。首版的按住说话＋HTTP 整段上传 PCM＋服务端串行 turn 已被替换，不保留为第三种子模式。
 
 课堂模式栏与对话状态栏共用开课时传给 `RealtimeClassroom` 的外放模式快照：外放模式提示等老师说完再说，关闭后保留插话提示。
 
@@ -834,7 +857,7 @@ v6 additive migration为lesson_logs增加lesson_mode，旧行默认legacy。真�
 
 收藏与游戏开关（2026-11-10，单词大战的服务端部分）：回执的 `progress.collectedCardIds` 是这个孩子在这门课里自己想起来过（过关过）的全部词卡，按课程顺序；跟读正确只算练过，不收集。开课时由 `seedCollection`（`realtime/teaching.ts`）从历史推出（`interaction_logs` 中 mastered 的目标、`word_performance` 中 rc_cleared=1 的词，后者是原有课堂的过关记录），再并上当前已过关的卡；断点标记为已完成的课程视为全部收集。通话中词卡评估为 mastered 时加入，句子卡不加。历史记录从不删除，所以“从头复习”覆盖断点后收藏不减少，不改库结构，也不写进断点快照。`start` 请求可带 `game: true`（浏览器的单词大战开关）：仅此时把 `GAME_RULES`（`realtime/conversation.ts`）追加到固定指令末尾，告诉老师整节课照常教、战斗只在收尾时出现，并要求老师只为孩子说出的词喝彩、不自己宣布打中或获胜（2026-12-19 起点明不说“打中了”“拿回来了”“赢回来了”；打中由应用按评估结果演出）；整通电话不变，不影响提示缓存。收尾点的 `[app]` 消息在游戏开着时换成战斗版（`WRAP_UP_BATTLE`）：把当前词收尾，再在宣布捣蛋鬼抢走今天的卡的同一轮 `show_card` 放出第一个回忆词，此刻才切战斗；随后逐个回忆今天练过的词，每个词先 `show_card`、结果回来后再问（2026-12-19 起明确不能在卡还没上屏时问这个词，也不自己说打中，同上），自己不先说出英文、想不起来就给提示或示范后再试一次、约三分钟后 `end_sitting`（每次作答由评估回应判定，不靠提示说出才 `mastered=true`）；收尾点仅在游戏开着且为 interactive 时记下待开战，第一次成功 `show_card` 先发布换卡回执，再经 SSE 发一次 `sitting-wrap-up`，浏览器据此切到战斗画面并以此刻作答历史取 `stolen` / `from` 快照；没放卡就结束则不发开战事件。战斗画面由浏览器根据 `answer-result` 自行演出，服务端不保存战斗演出状态，仅累计战斗开始后成功保存的评估作答、correct 和 mastered 数，供 sitting end settled 日志诊断。mock 在战斗版收尾后把 `attempt` 当作一次回忆作答（评估回应记 mastered，老师换到另一张已过关的卡），`chat` 仍触发 `end_sitting`。
 
-`/api/realtime` 严格校验loopback Origin和孩子／会话归属；请求体限 100KB（SDP ≤ 64KB），同一课堂只允许一次 connect。提供方 calls 请求 15 秒、sideband 握手 10 秒、hangup 10 秒。`VOICE_MOCK=true` 时 `transport='mock'`：不建 WebRTC，`realtime/mock.ts` 以与真实 sideband 相同的事件形状驱动同一 NaturalConversation，并由 `mock-speech` 动作（仅 mock 可用）模拟孩子说话；其固定判对只用于联调，不是模型质量证据。
+`/api/realtime` 严格校验 loopback Origin 和孩子／会话归属；请求体限 100KB（SDP ≤ 64KB），同一课堂只允许一次 connect。提供方 calls 请求 15 秒、sideband 握手 10 秒、hangup 10 秒。`VOICE_MOCK=true` 时 `transport='mock'`：不建 WebRTC，`realtime/mock.ts` 以与真实 sideband 相同的事件形状驱动同一 NaturalConversation，并由 `mock-speech` 动作（仅 mock 可用）模拟孩子说话；其固定判对只用于联调，不是模型质量证据。
 
 配置：旧模式isConfigured保留；Realtime只看OPENAI_API_KEY。入门门槛任一模式就绪即可，开课时分别检查实际模式。App配置写入独立openaiApiKey/realtimeModel，空值或打码保留密钥，重启加载；模式偏好localStorage（`eduagent.classroomMode`）不触发重启；课前页工具栏下方用与主导航同款的分段控件（`role=radiogroup`）选择，开课后只显示当前模式。设置连接测试（`connection.ts`）建立真实会话并session.update，不生成回应。日志仅记录动作、标识和安全错误码，不记音频、凭据、转写或完整提供方错误正文。
 

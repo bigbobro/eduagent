@@ -1,6 +1,8 @@
 # Realtime protocol experiment
 
-This is a standalone experiment, not a second classroom mode. It does not change
+For the current classroom, see [architecture §18](architecture.md) and the
+[offline browser smoke commands](../README.md#离线开发与验证).
+This standalone experiment exercises protocol and audio options in isolation. It does not change
 production controllers, teaching rules, settings, courses or learning records.
 Its tool receipts live in memory and are discarded when the connection closes.
 Do not interpret `mastered` in its output as durable mastery.

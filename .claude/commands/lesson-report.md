@@ -5,6 +5,10 @@ argument-hint: "[session-id]"
 
 # 课后报告 — 内部迭代诊断
 
+## 数据范围
+
+先确认获准使用的测试库或副本，显式设置 `DATABASE_PATH`。离线回归使用 [README 的临时库](../../README.md#离线开发与验证)。数据脚本只读，省略路径时默认打开工作目录下的开发库。按 `session.mode` 选择口径，报告和原始 JSON 仅保留在本地。
+
 ## 流程
 
 1. **跑数据脚本**:`pnpm tsx scripts/lesson-report-data.ts $ARGUMENTS`(无参 = 最近一节)
@@ -16,7 +20,7 @@ argument-hint: "[session-id]"
 5. **Write 工具写文件**;在对话里展开报告全文
 6. **主动问**:"要不要拆成 TODO 加到 docs/TODO.md?"
 
-## Realtime 课(桌面 App 的真人课)
+## Realtime 课（真人课仅在获准使用数据时分析）
 
 真人课在桌面 App 里上,数据在 `~/Library/Application Support/EduAgent/`,不在仓库开发库。不要直接读正在用的库:
 
@@ -61,7 +65,7 @@ session: <id 前 8 位>... · <时长> · <轮次>轮 · <input> in / <output> o
 如 `session.ended === false`,在标题下加一行:`⚠️ 课程未正常结束(end_time 为空)`。
 如 `eval.sessionHealth.endedGracefully === false`(即使 `ended === true`,因为 `touchLessonLog` 每轮都会刷 `end_time`),在标题下加一行:`⚠️ 课程非优雅结束(未收到 action:end,可能是关标签页/崩溃)`。
 如 `anomalies.tokensCorrupted === true`,加一行:`⚠️ token_usage 解析失败,token 数字不可信`。
-Realtime 基本信息同时列 `childUtterances` 语音段和 `interactionCount` 条已保存作答,不要把两种计数混称「轮次」。
+Realtime 基本信息使用 `tokens.realtime`。`complete=false` 表示用量不完整，`tokenPriceUsd=null` 时区分缺用量与缺费率，不能把估价写成实付或按零费用处理。同时列 `childUtterances` 语音段和 `interactionCount` 条已保存作答,不要把两种计数混称「轮次」。
 
 ### 词汇覆盖与掌握
 
@@ -69,13 +73,10 @@ Realtime 基本信息同时列 `childUtterances` 语音段和 `interactionCount`
 
 否则用 markdown 表格,每个 targetWord 一行:
 
-| 词 | 出现 | 学生说对 | 状态 |
+| 词 | 尝试次数 | 正确次数 | 本课过关 |
 |---|---|---|---|
 
-判断方法(LLM 看 raw `interactions` 数组判):
-- 出现次数:老师 ai 文本里提到该词的轮次数(粗略 grep,不区分大小写)
-- 学生说对:学生 user 输入里准确说出该词(允许大小写、标点差异;`Tree → train` 算没说对)
-- 状态:✅ 掌握(学生说对过且话术不卡)/ ⚠️ 勉强(说对前卡了 ≥3 轮 / 仅模糊接近)/ ❌ 未掌握(从未说对)
+按 `eval.teachingLoop.words` 读取 `attempts`、`correct` 和 `cleared`，同时标注 `clearRateSource`。原有课堂区分 R-C 与历史回退，Realtime 依据已提交的模型过关判定。跟读正确、老师表扬、游戏命中和跨课累计星级各有含义。对话文本只作定位线索，不能从转写字面重算发音、独立回忆或掌握程度。
 
 ### 问题诊断
 
@@ -83,8 +84,8 @@ Realtime 基本信息同时列 `childUtterances` 语音段和 `interactionCount`
 
 1. **ASR 误识** — 看 `interactions[].user`,捞出明显不像学生本意的识别(中文谐音风马牛、英文随机词、把目标词识别成无关词)。
 2. **明显的话术循环卡死** — 老师对同一对象连续 ≥3 轮重复几乎相同的话(逐字相似度高),状态没推进。**注意**:不要去评判"该不该这么教",只汇报"循环本身"这个工程现象。
-3. **Token 异常** — 看 `anomalies.highAvgInput` 与 `tokens.llm.avgInputPerRound` 数字。
-4. **埋点缺失** — `anomalies.asrUsageNotTracked` / `anomalies.ttsUsageNotTracked`。
+3. **Token 异常**。原有课堂看 `anomalies.highAvgInput` 和 `tokens.llm.avgInputPerRound`，Realtime 看音频、文本、缓存与用量完整性。
+4. **埋点缺失**。原有课堂看 `anomalies.asrUsageNotTracked` 和 `anomalies.ttsUsageNotTracked`。Realtime 检查评估失败、响应留存与未知卡 ID，保留旧库无法判断的项目。
 
 ### 超出本报告范围的观察(供产品决策)
 
