@@ -34,7 +34,7 @@ body {
 }
 html, body { overscroll-behavior: none; user-select: none; cursor: default; }
 body { color: var(--ui-ink); background: radial-gradient(60% 70% at 0% 0%,#FFF1E4 0%,transparent 60%),radial-gradient(60% 70% at 100% 0%,#EFE8FF 0%,transparent 60%),radial-gradient(60% 70% at 100% 100%,#E3F1FF 0%,transparent 60%),radial-gradient(60% 70% at 0% 100%,#E4F8EF 0%,transparent 60%),#F7F5FB; }
-input, textarea, [contenteditable='true'], .selectable, .shell-content section p, .shell-content main > p { user-select: text; }
+input, textarea, [contenteditable='true'], .shell-content section p, .shell-content main > p { user-select: text; }
 img { -webkit-user-drag: none; }
 button, [role='button'], a[href^='/'] { cursor: default !important; }
 a[href^='http'] { cursor: pointer; }
@@ -90,14 +90,8 @@ a[href^='http'] { cursor: pointer; }
 .ui-key { font-size: 12px; font-weight: 700; letter-spacing: .08em; padding: 7px 12px; border-radius: 9px; background: rgba(255,255,255,.18); box-shadow: inset 0 0 0 1px rgba(255,255,255,.35),0 2px 0 rgba(0,0,0,.12); }
 .ui-ptt-preparing, .ui-ptt-speaking, .ui-ptt-ending { background: #94A3B8; box-shadow: var(--rim); }
 .ui-ptt-listening { transform: scale(1.015); box-shadow: 0 0 0 6px rgba(45,212,191,.28),0 14px 34px -10px rgba(104,66,255,.65),inset 0 1px 0 rgba(255,255,255,.3); }
-.ui-wave { color: #7DF3E1; animation: skeleton-pulse 600ms ease-in-out infinite alternate; }
 .ui-ptt-speaking .ui-ptt-mic, .ui-ptt-thinking .ui-ptt-mic, .ui-ptt-awaiting .ui-ptt-mic { animation: skeleton-pulse 1.4s ease-in-out infinite alternate; }
 @media (prefers-reduced-transparency: reduce) {
   .shell-toolbar, .ui-glass, .shell-who, .ui-button-glass { backdrop-filter: none; -webkit-backdrop-filter: none; background: #F8F7FC; }
 }
 @media (prefers-reduced-motion: reduce) { .shell-content-enter { animation: none; } }
-/* P1 compatibility frame: P2 replaces the legacy lesson header itself. */
-.lesson-window { height: 100dvh; display: grid; grid-template-rows: 52px minmax(0,1fr); }
-.lesson-drag-region { -webkit-app-region: drag; }
-.lesson-window-content { min-height: 0; overflow: hidden; contain: layout; }
-.lesson-window-content > * { max-height: 100%; }

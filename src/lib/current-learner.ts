@@ -1,5 +1,5 @@
 // The current profile is a local UI preference, never an authentication token.
-export const CURRENT_LEARNER_KEY = 'eduagent.currentLearnerId';
+const CURRENT_LEARNER_KEY = 'eduagent.currentLearnerId';
 export interface LearnerProfile { id: string; name: string; avatar: string | null; createdAt: string }
 export function readCurrentLearnerId(): string | null {
   try { return localStorage.getItem(CURRENT_LEARNER_KEY) || null; } catch { return null; }
@@ -38,9 +38,4 @@ export function invalidateLearnerLoad(): void {
 
 export function selectedLearner(learners: LearnerProfile[]): LearnerProfile | undefined {
   return learners.length === 1 ? learners[0] : learners.find((l) => l.id === readCurrentLearnerId());
-}
-export async function resolveCurrentLearner(): Promise<LearnerProfile | undefined> {
-  const learner = selectedLearner(await loadLearners());
-  saveCurrentLearnerId(learner?.id ?? null);
-  return learner;
 }

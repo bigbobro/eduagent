@@ -168,7 +168,7 @@ export function getAllCourseProgress(db: Database, learnerId: string): Map<strin
   return map;
 }
 
-export interface LessonTimingRow {
+interface LessonTimingRow {
   id: string;
   startTime: string;
   endTime: string | null;
@@ -180,7 +180,7 @@ export function getLessonTimings(db: Database, learnerId: string): LessonTimingR
     .all(learnerId) as LessonTimingRow[];
 }
 
-export interface RecentLessonRow {
+interface RecentLessonRow {
   lesson_mode?: 'legacy' | 'realtime';
   token_usage?: string;
   id: string;
@@ -201,7 +201,7 @@ export function getRecentLessons(db: Database, limit: number, learnerId: string)
     .all(learnerId, limit) as RecentLessonRow[];
 }
 
-export interface LessonWordPerfCount {
+interface LessonWordPerfCount {
   attempted: number;
   mastered: number;
 }
@@ -263,12 +263,8 @@ export function updateRealtimeFeedback(lessonId: string, turnId: string, text: s
 }
 
 export interface RealtimeResponseRow { kind: string; status: string; text: string; tools: string; replyMs?: number | null }
-export interface RealtimeResponseRecord { id: number; timestamp: string; kind: string; status: string; text: string; tools: string; reply_ms: number | null }
 /** One row per provider response: what the teacher said, which tools it called, how long the child waited. Teacher text only. */
 export function insertRealtimeResponse(lessonId: string, row: RealtimeResponseRow): void {
   getDb().prepare('INSERT INTO realtime_responses (lesson_id, timestamp, kind, status, text, tools, reply_ms) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run(lessonId, new Date().toISOString(), row.kind, row.status, row.text, row.tools, row.replyMs ?? null);
-}
-export function getRealtimeResponses(lessonId: string): RealtimeResponseRecord[] {
-  return getDb().prepare('SELECT id, timestamp, kind, status, text, tools, reply_ms FROM realtime_responses WHERE lesson_id = ? ORDER BY id').all(lessonId) as RealtimeResponseRecord[];
 }

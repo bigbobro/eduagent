@@ -14,7 +14,7 @@ import { createLogger } from '../logger';
 
 const log = createLogger('settings-llm-test');
 
-export interface CheckResult {
+interface CheckResult {
   ok: boolean;
   reason: string;
   code?: LlmErrorCode;
@@ -23,7 +23,7 @@ export interface CheckResult {
 const TIMEOUT_MS = 10_000;
 
 /** 把"HTTP 状态 + 上游文字"归类成中文原因。 */
-export function classifyFailure(status: number | undefined, text: string): string {
+function classifyFailure(status: number | undefined, text: string): string {
   const raw = status ? `HTTP ${status}` : '';
   const detail = text.replace(/\s+/g, ' ').slice(0, 120);
   const lower = text.toLowerCase();
@@ -249,7 +249,7 @@ function voiceHeaders(service: DoubaoAuthService, v: VoiceProbe, resourceId: str
   };
 }
 
-export function testDoubaoTts(v: VoiceProbe & Pick<SettingsValues, 'doubaoTtsResourceId'>): Promise<CheckResult> {
+function testDoubaoTts(v: VoiceProbe & Pick<SettingsValues, 'doubaoTtsResourceId'>): Promise<CheckResult> {
   const missing = missingVoiceReason(v);
   if (missing) return Promise.resolve({ ok: false, reason: missing });
   return probeWs({
@@ -269,7 +269,7 @@ export function testDoubaoTts(v: VoiceProbe & Pick<SettingsValues, 'doubaoTtsRes
   });
 }
 
-export function testDoubaoAsr(v: VoiceProbe & Pick<SettingsValues, 'doubaoAsrResourceId'>): Promise<CheckResult> {
+function testDoubaoAsr(v: VoiceProbe & Pick<SettingsValues, 'doubaoAsrResourceId'>): Promise<CheckResult> {
   const missing = missingVoiceReason(v);
   if (missing) return Promise.resolve({ ok: false, reason: missing });
   return probeWs({
@@ -294,7 +294,7 @@ export function testDoubaoAsr(v: VoiceProbe & Pick<SettingsValues, 'doubaoAsrRes
   });
 }
 
-export interface TestReport {
+interface TestReport {
   llm: CheckResult;
   tts: CheckResult;
   asr: CheckResult;

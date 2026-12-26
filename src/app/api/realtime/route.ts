@@ -3,7 +3,7 @@ import { InvalidCourseProgressError } from '@/lib/db/progress-snapshot';
 import { getConfig, isRealtimeConfigured } from '@/lib/config';
 import { getRealtimeTurnMode } from '@/lib/settings/store';
 import { isAllowedHttpOrigin } from '@/lib/voice/ws-origin';
-import { ensureInitialized } from '@/lib/init';
+import { ensureDatabaseInitialized } from '@/lib/init';
 import { realtimeRequestSchema, encodeRealtimeEvent, type RealtimeEvent } from '@/lib/realtime-protocol';
 import { RealtimeClassroomSession, realtimeClassrooms, registerClassroom } from '@/lib/realtime/classroom-session';
 import { endSession } from '@/lib/agent/session';
@@ -22,7 +22,7 @@ export async function POST(req: Request) {
   if (!parsed.success) return NextResponse.json({ code: 'INVALID_REQUEST' }, { status: 400 });
   const body = parsed.data;
   if (body.action !== 'presented') log.info('request', { action: body.action });
-  ensureInitialized();
+  ensureDatabaseInitialized();
   try {
     if (body.action === 'start') {
       if (!isRealtimeConfigured()) return NextResponse.json({ code: 'NOT_CONFIGURED', error: '请先配置 OpenAI API Key。' }, { status: 503 });

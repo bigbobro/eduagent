@@ -9,10 +9,11 @@ security maintenance releases yet.
 
 ## Scope / 范围
 
-EduAgent is a local browser prototype. It is not currently a hardened public
-multi-user deployment, hosted SaaS product, or auth platform.
+EduAgent runs as a Mac desktop app or a local development server. Keep it
+on loopback. Profiles separate records on this device and provide no
+authentication or access control.
 
-EduAgent 当前是本地浏览器原型，不是生产级公网多用户服务、SaaS 产品或完整认证平台。
+EduAgent 支持 Mac 桌面版和本地浏览器开发。请仅监听回环地址。孩子档案用于区分记录，不提供登录认证或访问控制。
 
 ## Secret Handling / 密钥处理
 
@@ -21,9 +22,8 @@ Never commit real provider credentials or local environment files.
 不要提交真实 provider 凭据或本地环境文件。
 
 - Keep `.env.local` local only.
-- Keep `LLM_API_KEY`, `DOUBAO_APP_ID`, `DOUBAO_ACCESS_KEY`, and related
-  provider credentials server-side.
-- Do not create `NEXT_PUBLIC_*` variables for LLM or Doubao secrets.
+- Keep `LLM_API_KEY`, `OPENAI_API_KEY`, `DOUBAO_API_KEY` and legacy Doubao
+  credentials server-side. Never expose them through `NEXT_PUBLIC_*`.
 - Do not paste secrets into source files, docs, issues, logs, commit messages,
   pull request descriptions, screenshots, or lesson reports.
 - If a real key is exposed, rotate it immediately at the provider console before
@@ -31,12 +31,15 @@ Never commit real provider credentials or local environment files.
 
 ## Server-Side Isolation / 服务端隔离
 
-- Browser code talks to the local Next.js server.
-- The local server reads provider credentials and proxies ASR/TTS/LLM requests.
-- Provider credentials should never be sent to the browser.
-- Runtime SQLite databases under `db/` are local state and are ignored by git.
-- Lesson reports generated for internal diagnosis are ignored by git unless a
-  maintainer intentionally chooses to publish a sanitized report.
+- The local server proxies push-to-talk ASR, TTS and model requests.
+  In Realtime mode the browser exchanges audio directly with OpenAI over
+  WebRTC. The server creates the call and handles tools over a sideband connection.
+- Desktop settings accept credentials locally and return masked values.
+  Keep the settings file, SQLite database including sidecars, logs, smoke
+  evidence and diagnostic reports private. Desktop data lives in Electron's
+  user data directory. Web development defaults to `db/eduagent.db`.
+- Both live modes send lesson content to the configured providers. For offline
+  classroom checks, use [mock mode and temporary storage](README.md#离线开发与验证).
 
 ## Vulnerability Reporting / 漏洞报告
 

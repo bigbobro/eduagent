@@ -2,7 +2,6 @@ import { v4 as uuidv4 } from 'uuid';
 import { Course, PhaseName } from '@/types/course';
 import { LessonMemory, PromptInputBreakdown, TokenUsage } from '@/types/session';
 import type { StreamUserEvent } from '@/lib/lesson-protocol';
-export type { StreamUserEvent } from '@/lib/lesson-protocol';
 import { sessionStore, type Session } from './session-store';
 import {
   createMemory,

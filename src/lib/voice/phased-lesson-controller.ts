@@ -59,10 +59,6 @@ export class PhasedLessonController {
     return this.introBusy;
   }
 
-  getIntroActiveCardId(): string | null {
-    return this.introActiveCardId;
-  }
-
   /** R1 (2026-07-20): non-null only after startLesson() resolved into a resumed session. */
   getResumeInfo(): ResumeInfo | null {
     return this.resumeInfo;

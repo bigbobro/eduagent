@@ -3,12 +3,12 @@ import { getCourseById } from '../src/data/courses';
 import { createMemory, initializeCardProgress } from '../src/lib/agent/memory';
 import { serializeProgress } from '../src/lib/agent/course-progress';
 import { upsertCourseProgress } from '../src/lib/db/queries';
-import { ensureInitialized } from '../src/lib/init';
+import { ensureDatabaseInitialized } from '../src/lib/init';
 
 const [courseId, learnerId] = process.argv.slice(2);
 const course = getCourseById(courseId);
 if (!course || !learnerId || !process.env.DATABASE_PATH?.includes('tmp')) throw new Error('Usage: DATABASE_PATH=<temporary test db> tsx realtime-seed-checkpoint.ts <courseId> <learnerId>');
-ensureInitialized();
+ensureDatabaseInitialized();
 const memory = initializeCardProgress(createMemory(), course);
 const words = course.cards.filter((card) => card.kind === 'word');
 // SEED_REMAINING=<id,id> picks the two words left to teach (default: the last two), e.g. two cards that have a sound.
