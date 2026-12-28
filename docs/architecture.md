@@ -554,6 +554,7 @@ DATABASE_PATH="$work/lesson.db" pnpm exec tsx scripts/lesson-report-data.ts
 | `src/app/api/{progress,sessions,stats}/route.ts` | 三个只读聚合 API;请求开始先 `ensureDatabaseInitialized()` 支持 fresh DB |
 | `scripts/smoke-pages.ts` | `pnpm run smoke` 起 dev server + 创建测试档案，检查 6 个页面、课程目录与 3 个学习数据接口 |
 | `scripts/lesson-smoke.ts` | `pnpm smoke:lesson` 先用 Chrome 验证 push-to-talk 按钮 / Space 持按保持 recording,再用 `/api/chat` 文本脚本验证 teacher agent 状态机与 speech/show_card 一致性 |
+| `scripts/realtime-echo-bench.ts` | 开发用回声测试页：本机两个 `RTCPeerConnection` 回环播放老师语音，用课堂的麦克风约束和 `MANUAL_TURN.vad` 统计误检与检出；不进 App 包 |
 
 ### 单词大战(2026-11-10)
 
