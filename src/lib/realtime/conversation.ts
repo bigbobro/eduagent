@@ -3,6 +3,7 @@ import type { Session } from '@/lib/agent/session-store';
 import { assessorReportSchema, realtimeUsageSchema, showCardSchema, type PresentedTarget, type ProviderEvent } from '@/lib/realtime-protocol';
 import { MANUAL_TURN } from './manual-turn';
 import { createAppNotes } from './app-notes';
+import { InterruptionLog, type Interruption } from './interruptions';
 import { beginResponseUsage, changePhase, recordUsage, saveFeedback, saveResponse, showCard, submitAssessment, submitPick, type TeachingReceipt } from './teaching';
 
 const log = createLogger('realtime-conversation');
@@ -68,7 +69,7 @@ const ASSESS_TOOL = { type: 'function', name: 'record_assessment', description: 
   }, required: ['result', 'heard', 'evidence', 'mastered', 'next_action'], additionalProperties: false } };
 type BoundTarget = PresentedTarget & { soundQuizRevision?: number };
 type RequestKind = 'opening' | 'followup' | 'present-quiz' | 'repeat' | 'pick-feedback' | 'goodbye' | 'commit' | 'nudge';
-interface AppRequest { id: string; kind: RequestKind; note?: string; parent?: string; quizId?: string; feedbackFor?: string; noTools?: boolean; commitTarget?: BoundTarget | null }
+interface AppRequest { id: string; kind: RequestKind; note?: string; parent?: string; quizId?: string; feedbackFor?: string; noTools?: boolean; commitTarget?: BoundTarget | null; interruptions?: Interruption[] }
 interface ResponseState { input: string | null; kind: string; transcript: string; feedbackFor?: string; replyMs?: number }
 const SURVIVES_SPEECH: RequestKind[] = ['present-quiz', 'goodbye'];
 function safeCode(code: string | undefined): string { return code && /^[a-z0-9_]{1,80}$/i.test(code) ? code.toUpperCase() : 'UNKNOWN'; }
@@ -125,9 +126,9 @@ export class NaturalConversation {
   // turn waiting for the teacher to go idle; `clearProbe` measures whether a sideband output_audio_buffer.clear is confirmed.
   // `voicedMs` is the voiced time of finished segments; `segmentAt` is when the running segment started; `ended` means the browser
   // reported `end` and the turn waits `commitAfterSilenceMs` (`commitTimer`) for the child to continue.
-  private speech: { target: BoundTarget | null; startedAt: number; segmentAt: number; voicedMs: number; busyAtStart: boolean; interrupted: boolean; ended: boolean;
+  private speech: { target: BoundTarget | null; startedAt: number; segmentAt: number; voicedMs: number; busyAtStart: boolean; interrupted: boolean; ended: boolean; record: Interruption | null;
     timer: ReturnType<typeof setTimeout> | null; commitTimer: ReturnType<typeof setTimeout> | null } | null = null;
-  private pendingCommit: { target: BoundTarget | null; forced: boolean; timer: ReturnType<typeof setTimeout> | null } | null = null;
+  private pendingCommit: { target: BoundTarget | null; forced: boolean; interruptions: Interruption[]; timer: ReturnType<typeof setTimeout> | null } | null = null;
   private clearProbe: { sentAt: number; wasPlaying: boolean; fellBack: boolean; timer: ReturnType<typeof setTimeout> } | null = null;
   private hygiene: ReturnType<typeof setInterval> | null = null;
   private picks = new Map<string, TeachingReceipt>();
@@ -152,6 +153,7 @@ export class NaturalConversation {
   private playingSince: number | null = null;
   private speechProbe: { at: number; startMs: number | undefined; playing: boolean; active: number; playedMs: number | null } | null = null;
   private replySince: number | null = null;
+  private readonly interruptions: InterruptionLog;
   private manual: boolean;
   private game: boolean;
   private silenceTiming: typeof SILENCE;
@@ -161,6 +163,7 @@ export class NaturalConversation {
     ({ rules: this.noteRules, extraWords: this.extraWords } = createAppNotes(session.memory.clearedCardIds));
     this.manual = Boolean(options.manualTurn); this.game = Boolean(options.game); this.silenceTiming = options.silence ?? SILENCE;
     this.assessmentWaitMs = options.assessmentWaitMs ?? END_ASSESSMENT_WAIT_MS;
+    this.interruptions = new InterruptionLog(session, this.manual ? 'manual' : 'auto', () => this.presented);
   }
 
   /**
@@ -176,6 +179,7 @@ export class NaturalConversation {
       audio: { input: { turn_detection: this.manual ? null : { type: 'semantic_vad', eagerness: 'medium', create_response: true, interrupt_response: true } }, output: { voice: 'marin' } } };
   }
   start(resumed: boolean): void {
+    this.interruptions.start();
     if (this.session.currentPhase === 'intro') this.commit(changePhase(this.session, 'interactive'));
     this.syncState();
     const card = this.card(this.session.memory.currentCardId);
@@ -197,6 +201,7 @@ export class NaturalConversation {
     this.inflight = null; this.queue = [];
     this.cuePending = false; this.updateCueTimer();
     this.dropManualTurn();
+    this.interruptions.close();
     if (this.hygiene) clearInterval(this.hygiene);
     this.hygiene = null;
     if (this.clearProbe) clearTimeout(this.clearProbe.timer);
@@ -330,6 +335,7 @@ export class NaturalConversation {
     return receipt;
   }
   setPaused(paused: boolean): void {
+    if (paused && !this.paused) this.interruptions.paused();
     this.paused = paused;
     this.updateCueTimer();
     this.armSitting();
@@ -345,6 +351,7 @@ export class NaturalConversation {
   handle(event: ProviderMessage): void {
     // DEBUG=true: event order without content, for diagnosing turn-taking against the real provider.
     if (!event.type.endsWith('.delta')) log.debug('provider event', { sessionId: this.session.id, type: event.type, responseId: event.response?.id ?? event.response_id, itemId: event.item_id, status: event.response?.status, active: this.active.size, playing: this.playing, childSpeaking: this.childSpeaking });
+    if (event.response?.metadata?.kind !== 'assess') this.interruptions.observe(event);
     switch (event.type) {
       case 'input_audio_buffer.speech_started':
         this.cuePending = false;
@@ -440,6 +447,7 @@ export class NaturalConversation {
     if (!request || request === 'commit') this.lastInput = null;
     this.responses.set(response.id, { input, kind: request ?? 'speech', transcript: '', feedbackFor: metadata?.feedback_for });
     this.active.add(response.id);
+    this.interruptions.responseCreated(response.id, input);
     beginResponseUsage(this.session);
   }
   private done(event: ProviderMessage): void {
@@ -452,13 +460,14 @@ export class NaturalConversation {
     const state = this.responses.get(response.id);
     // A completed teacher transcript also confirms teaching began if the audio-start event is missing.
     if (response.status === 'completed' && state?.transcript.trim()) this.teacherHasSpoken = true;
-    saveResponse(this.session, { kind: state?.kind ?? 'unknown', status: response.status ?? 'unknown', text: state?.transcript ?? '',
+    const rowId = saveResponse(this.session, { kind: state?.kind ?? 'unknown', status: response.status ?? 'unknown', text: state?.transcript ?? '',
       tools: (response.output ?? []).filter((item) => item.type === 'function_call').map((item) => {
         if (item.name !== 'show_card' && item.name !== 'play_sound') return item.name ?? '';
         let cardId: unknown;
         try { cardId = JSON.parse(item.arguments ?? '').card_id; } catch { /* invalid arguments */ }
         return `${item.name}(${typeof cardId === 'string' && this.card(cardId) ? cardId : '?'})`;
       }).join(','), replyMs: state?.replyMs });
+    this.interruptions.responseSaved(response.id, rowId);
     if (state?.feedbackFor && state.transcript && response.status === 'completed') saveFeedback(this.session, state.feedbackFor, state.transcript);
     // The teacher's first completed spoken answer to a child utterance is that attempt's feedback; it is stored once the assessor has saved the attempt.
     const answered = state?.input ? this.inputs.get(state.input) : undefined;
@@ -685,6 +694,7 @@ export class NaturalConversation {
       if (resumed.commitTimer) clearTimeout(resumed.commitTimer);
       resumed.commitTimer = null; resumed.ended = false; resumed.segmentAt = Date.now();
       log.info('child speech resumed', { sessionId: this.session.id, voicedMs: resumed.voicedMs, teacherBusy: busy });
+      if (busy && !resumed.record) resumed.record = this.interruptions.overlap();
       if (busy && !resumed.interrupted) this.armOverlap(resumed);
       return;
     }
@@ -693,7 +703,7 @@ export class NaturalConversation {
     this.queue = this.queue.filter((request) => SURVIVES_SPEECH.includes(request.kind));
     // Bind to what the browser showed when speech began (a still-pending earlier turn keeps its own, earlier target).
     const now = Date.now();
-    const speech = { target: this.pendingCommit ? this.pendingCommit.target : this.boundTarget(), startedAt: now, segmentAt: now, voicedMs: 0, busyAtStart: busy, interrupted: false, ended: false,
+    const speech = { target: this.pendingCommit ? this.pendingCommit.target : this.boundTarget(), startedAt: now, segmentAt: now, voicedMs: 0, busyAtStart: busy, interrupted: false, ended: false, record: this.interruptions.overlap(),
       timer: null as ReturnType<typeof setTimeout> | null, commitTimer: null as ReturnType<typeof setTimeout> | null };
     this.speech = speech;
     log.info('child speech start', { sessionId: this.session.id, teacherBusy: busy });
@@ -709,8 +719,9 @@ export class NaturalConversation {
     if (this.speech !== speech) return;
     speech.timer = null;
     const durationMs = speech.voicedMs + Date.now() - speech.segmentAt;
-    if (!this.teacherBusy()) { log.info('overlap decision', { sessionId: this.session.id, durationMs, interrupted: false, reason: 'teacher already idle' }); return; }
+    if (!this.teacherBusy()) { this.interruptions.decided(speech.record, 'teacher_finished', durationMs); log.info('overlap decision', { sessionId: this.session.id, durationMs, interrupted: false, reason: 'teacher already idle' }); return; }
     speech.interrupted = true;
+    this.interruptions.decided(speech.record, 'interrupt', durationMs);
     log.info('overlap decision', { sessionId: this.session.id, durationMs, interrupted: true });
     if (this.active.size) this.port.send({ type: 'response.cancel' });
     if (this.clearProbe) clearTimeout(this.clearProbe.timer);
@@ -741,10 +752,12 @@ export class NaturalConversation {
   private speechFinished(speech: NonNullable<NaturalConversation['speech']>): void {
     if (this.speech !== speech) return;
     this.speech = null; this.childSpeaking = false;
+    this.interruptions.decided(speech.record, 'below_threshold', speech.voicedMs);
     const busy = this.teacherBusy();
     if (speech.busyAtStart && !speech.interrupted) log.info('overlap decision', { sessionId: this.session.id, durationMs: speech.voicedMs, interrupted: false });
     log.info('child turn finished', { sessionId: this.session.id, voicedMs: speech.voicedMs, teacherBusy: busy });
-    if (!this.pendingCommit) this.pendingCommit = { target: speech.target, forced: false, timer: null };
+    if (!this.pendingCommit) this.pendingCommit = { target: speech.target, forced: false, interruptions: [], timer: null };
+    if (speech.record) this.pendingCommit.interruptions.push(speech.record);
     if (busy) {
       log.info('commit deferred until teacher idle', { sessionId: this.session.id });
       if (!this.pendingCommit.timer) {
@@ -760,7 +773,7 @@ export class NaturalConversation {
     const pending = this.pendingCommit!;
     if (pending.timer) clearTimeout(pending.timer);
     this.pendingCommit = null;
-    const request: AppRequest = { id: this.requestId(), kind: 'commit', commitTarget: pending.target };
+    const request: AppRequest = { id: this.requestId(), kind: 'commit', commitTarget: pending.target, interruptions: pending.interruptions };
     this.inflight = { request, timer: this.inflightTimer(request), awaitingCommit: true };
     log.info('commit sent', { sessionId: this.session.id, forced: pending.forced });
     this.port.send({ type: 'input_audio_buffer.commit', event_id: `${request.id}_commit` });
@@ -771,6 +784,7 @@ export class NaturalConversation {
     inflight.awaitingCommit = false;
     this.inputs.set(event.item_id, { target: inflight.request.commitTarget ?? null });
     this.lastInput = event.item_id;
+    this.interruptions.committed(inflight.request.interruptions, event.item_id);
     this.assess(event.item_id);
     this.createResponse(inflight.request);
   }
@@ -782,6 +796,7 @@ export class NaturalConversation {
     if (this.speech?.timer) clearTimeout(this.speech.timer);
     if (this.speech?.commitTimer) clearTimeout(this.speech.commitTimer);
     if (this.pendingCommit?.timer) clearTimeout(this.pendingCommit.timer);
+    for (const record of [...(this.pendingCommit?.interruptions ?? []), this.speech?.record]) if (record) this.interruptions.dropped(record);
     this.speech = null; this.pendingCommit = null;
   }
   /**

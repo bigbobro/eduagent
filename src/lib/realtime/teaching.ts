@@ -3,7 +3,7 @@ import type { Session } from '@/lib/agent/session-store';
 import { serializeProgress, isCourseComplete } from '@/lib/agent/course-progress';
 import { getDb } from '@/lib/db';
 import { createLogger } from '@/lib/logger';
-import { getCollectedHistory, insertInteraction, insertRealtimeResponse, type RealtimeResponseRow, touchLessonLog, updateRealtimeFeedback, upsertCourseProgress, upsertWordPerformance } from '@/lib/db/queries';
+import { getCollectedHistory, insertInteraction, insertRealtimeResponse, type RealtimeResponseRow, touchLessonLog, updateRealtimeFeedback, updateRealtimeResponse, upsertCourseProgress, upsertWordPerformance } from '@/lib/db/queries';
 import { realtimeAssessmentSchema, type RealtimeAssessment, type RealtimeUsage } from '@/lib/realtime-protocol';
 import type { LessonProgressSnapshot } from '@/lib/lesson-protocol';
 import type { PhaseName } from '@/types/course';
@@ -165,9 +165,13 @@ export function saveFeedback(session: Session, turnId: string, text: string): vo
   updateRealtimeFeedback(session.id, turnId, text);
 }
 
-/** Diagnostic record of one teacher response. No ownership check (a response can end as the session is revoked) and never throws. */
-export function saveResponse(session: Session, row: RealtimeResponseRow): void {
-  try { insertRealtimeResponse(session.id, row); } catch { log.warn('response record failed', { sessionId: session.id }); }
+/** Diagnostic record of one teacher response. No ownership check (a response can end as the session is revoked) and never throws; null means the row was not written. */
+export function saveResponse(session: Session, row: RealtimeResponseRow): number | null {
+  try { return insertRealtimeResponse(session.id, row); } catch { log.warn('response record failed', { sessionId: session.id }); return null; }
+}
+/** Rewrites the text of a diagnostic row (interruption outcomes); same guarantees as saveResponse. */
+export function reviseResponse(session: Session, id: number, text: string): boolean {
+  try { updateRealtimeResponse(session.id, id, text); return true; } catch { log.warn('response record failed', { sessionId: session.id }); return false; }
 }
 
 /** An abnormal provider end can hide responses that were never reported; never present that cost as complete. */
