@@ -95,7 +95,7 @@ interface TargetRun { targetId: string; startTurn: number; endTurn: number; leng
 
 export interface ResponseRow { n: number; ts: string; kind: string; status: string; text: string; tools: string; replyMs: number | null }
 export interface ResponseStats {
-  /** `total`, `completed`, `cancelled` and `emptyCancelled` count teacher/app responses only: the silent assessor rows (kind `assess`) are excluded, so they stay comparable with earlier lessons. */
+  /** `total`, `completed`, `cancelled` and `emptyCancelled` count teacher/app responses only: the silent assessor rows (kind `assess`) and replies the app cancelled as too late (`late-reply`) are excluded, so they stay comparable with earlier lessons. */
   total: number; completed: number; cancelled: number;
   /** Cancelled with no text and no tools: the child interrupted before the teacher said anything. */
   emptyCancelled: number;
@@ -414,7 +414,7 @@ function buildInterruptions(rows: RawResponse[]): InterruptionReport {
   const responses = rows.filter((row) => !isInterruptionRow(row));
   const order = new Map(responses.map((row, i) => [row.id, i + 1]));
   const recorded = rows.some(isInterruptionRow);
-  if (!recorded) return { recorded, events: [], summary: null, unlinkedCancelled: null, missing: [], markdown: '这节课没有打断记录（早于该功能），不能当作没有打断。' };
+  if (!recorded) return { recorded, events: [], summary: null, unlinkedCancelled: null, missing: [], markdown: '这节课没有打断记录，可能是旧课次或记录未写入，不能当作没有打断。' };
   const known = <K extends string>(labels: Record<K, string>, value: unknown): K => (typeof value === 'string' && Object.hasOwn(labels, value) ? value : 'unknown') as K;
   const linked = new Set<number>();
   const events = rows.filter((row) => row.kind === INTERRUPTION_KIND).flatMap((row) => {
@@ -449,6 +449,7 @@ function buildInterruptions(rows: RawResponse[]): InterruptionReport {
     ] : ['记录已开启，这节课没有打断。']),
     ...(unlinkedCancelled.length ? [`⚠️ 被取消但没有对应打断记录的回应：${unlinkedCancelled.map((n) => `#${n}`).join('、')}。`] : []),
     ...(missing.length ? [`⚠️ 缺失或读不出的打断记录：${missing.join('、')}。`] : []),
+    ...(events.length ? ['', '口径：手动模式的总数含没有让老师停下的短重叠；「有回应」不判断答得对不对题；检测到的说话声可能是回声。'] : []),
   ].join('\n');
   return { recorded, events, summary, unlinkedCancelled, missing, markdown };
 }
@@ -458,7 +459,7 @@ function buildResponseStats(responses: ResponseRow[]): ResponseStats {
   const at = (q: number) => waits[Math.min(waits.length - 1, Math.ceil(q * waits.length) - 1)];
   const median = waits.length ? (waits.length % 2 ? waits[(waits.length - 1) / 2] : Math.round((waits[waits.length / 2 - 1] + waits[waits.length / 2]) / 2)) : null;
   const assessor = responses.filter((r) => r.kind === 'assess');
-  const teacher = responses.filter((r) => r.kind !== 'assess');
+  const teacher = responses.filter((r) => r.kind !== 'assess' && r.kind !== LATE_REPLY_KIND);
   const results = { correct: 0, close: 0, wrong: 0, not_attempt: 0 };
   let failed = 0;
   for (const r of assessor) {

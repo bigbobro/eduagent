@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { foodCourse } from '@/data/courses/food';
 import { instrumentsCourse } from '@/data/courses/instruments';
-import { ANSWER } from '@/lib/realtime/answer-ledger';
-import { RealtimeClassroom, type CardSounds } from './realtime-classroom';
+import { CHILD_FINISH_MS, RealtimeClassroom, type CardSounds } from './realtime-classroom';
 import type { SoundCue } from './classroom';
 import { startLocalSpeech, type LocalSpeechHandlers } from './local-speech';
 
@@ -10,11 +9,11 @@ let local: LocalSpeechHandlers; const localControl = { pause: vi.fn(), resume: v
 vi.mock('./local-speech', () => ({ startLocalSpeech: vi.fn() }));
 
 const receipt = (revision: number, phase = 'interactive', cardId = 'apple', extra: object = {}) => ({ ok: true, cardId, revision, progress: { clearedCardIds: [], totalAttempts: 0, currentPhase: phase }, ...extra });
-let push: (event: object) => void; let finish: () => void; let transport: 'mock' | 'webrtc';
+let push: (event: object) => void; let finish: () => void; let transport: 'mock' | 'webrtc'; let turnMode: 'auto' | 'manual';
 const bodies: Array<Record<string, any>> = []; const tracks: Array<{ stop: ReturnType<typeof vi.fn>; enabled: boolean; kind: string }> = [];
 const fetchMock = vi.fn(async (_url: string, options: RequestInit) => {
   const body = JSON.parse(options.body as string); bodies.push({ ...body, keepalive: options.keepalive });
-  if (body.action === 'start') return new Response(JSON.stringify({ sessionId: 'session-1', resume: null, receipt: receipt(0, 'intro'), transport }));
+  if (body.action === 'start') return new Response(JSON.stringify({ sessionId: 'session-1', resume: null, receipt: receipt(0, 'intro'), transport, turnMode }));
   if (body.action === 'connect') {
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({ start(controller) {
@@ -44,7 +43,7 @@ beforeEach(() => {
   clones.length = 0; vi.stubGlobal('MediaStream', class { constructor(public tracks: unknown[]) {} });
   vi.mocked(startLocalSpeech).mockReset().mockImplementation(async (_stream, handlers) => { local = handlers; return localControl; });
   Object.values(localControl).forEach((fn) => fn.mockClear());
-  transport = 'mock'; bodies.length = 0; tracks.length = 0; peers.length = 0; fetchMock.mockClear();
+  transport = 'mock'; turnMode = 'auto'; bodies.length = 0; tracks.length = 0; peers.length = 0; fetchMock.mockClear();
   vi.stubGlobal('fetch', fetchMock);
   vi.stubGlobal('RTCPeerConnection', FakePeer);
   vi.stubGlobal('Audio', class { autoplay = false; srcObject: unknown = null; pause = vi.fn(); });
@@ -171,10 +170,27 @@ describe('natural Realtime classroom', () => {
       const classroom = await start();
       vi.useFakeTimers();
       try {
-        provider({ type: 'input_audio_buffer.speech_started', item_id: 'i1' }); teacher('r');
-        await vi.advanceTimersByTimeAsync(ANSWER.stuckSpeechMs - 1); expect(tracks[0].enabled).toBe(true);
+        // The limit runs from the moment the teacher and the open mic overlap, not from the start of the speech.
+        provider({ type: 'input_audio_buffer.speech_started', item_id: 'i1' }); await vi.advanceTimersByTimeAsync(20_000); teacher('r');
+        await vi.advanceTimersByTimeAsync(CHILD_FINISH_MS - 1); expect(tracks[0].enabled).toBe(true);
         await vi.advanceTimersByTimeAsync(1); expect(tracks[0].enabled).toBe(false);
         expect(classroom.getState()).toBe('speaking');
+      } finally { vi.useRealTimers(); }
+      await classroom.endLesson();
+    });
+    it('gives one utterance a single allowance across back-to-back replies, and the next one a new allowance', async () => {
+      const classroom = await start();
+      vi.useFakeTimers();
+      try {
+        const stop = (id: string) => provider({ type: 'output_audio_buffer.stopped', response_id: id });
+        provider({ type: 'input_audio_buffer.speech_started', item_id: 'i1' }); teacher('r1');
+        await vi.advanceTimersByTimeAsync(CHILD_FINISH_MS - 1000); stop('r1'); teacher('r2');
+        await vi.advanceTimersByTimeAsync(999); expect(tracks[0].enabled).toBe(true);
+        await vi.advanceTimersByTimeAsync(1); expect(tracks[0].enabled).toBe(false);
+        provider({ type: 'input_audio_buffer.speech_stopped', item_id: 'i1' }); stop('r2'); await vi.advanceTimersByTimeAsync(600);
+        expect(tracks[0].enabled).toBe(true);
+        provider({ type: 'input_audio_buffer.speech_started', item_id: 'i2' }); teacher('r3');
+        await vi.advanceTimersByTimeAsync(CHILD_FINISH_MS - 1); expect(tracks[0].enabled).toBe(true);
       } finally { vi.useRealTimers(); }
       await classroom.endLesson();
     });
@@ -426,6 +442,17 @@ describe('word-card sounds', () => {
     await sleep(300); expect(tracks[0].enabled).toBe(false);
     await vi.waitFor(() => expect(tracks[0].enabled).toBe(true));
     expect(sounds.play).toHaveBeenCalledTimes(1);
+    await classroom.endLesson();
+  });
+  it('plays a sound that waited for a manual turn once that turn is over, and closes the mic for it', async () => {
+    turnMode = 'manual';
+    const { classroom, cues } = await soundStarted();
+    local.onStart(); push({ type: 'receipt', receipt: receipt(2, 'interactive', 'drum', { cue: 'sound' }) });
+    await vi.waitFor(() => expect(cues).toEqual([{ cardId: 'drum', status: 'waiting' }]));
+    expect(sounds.play).not.toHaveBeenCalled(); expect(tracks[0].enabled).toBe(true);
+    local.onEnd({ sinceStartMs: 300, voicedMs: 300 });
+    await vi.waitFor(() => expect(sounds.play).toHaveBeenCalledTimes(1), { timeout: 3000 });
+    expect(tracks[0].enabled).toBe(false);
     await classroom.endLesson();
   });
   it('does not play while paused and plays after resume', async () => {

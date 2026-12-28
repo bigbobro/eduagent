@@ -26,7 +26,7 @@ argument-hint: "[session-id]"
 
 1. 把 `eduagent.db*`(含 `-wal`/`-shm`)和 `logs/server.log` 复制到一个临时目录。
 2. 用副本跑脚本:`DATABASE_PATH=<副本>/eduagent.db pnpm -s tsx scripts/lesson-report-data.ts <session-id>`。
-3. Realtime 课没有 ASR,下面"问题诊断"里的"ASR 误识"换成读 `responses` / `responseStats`:被取消的回应(尤其 `emptyCancelled`)、`assessments`(静默评估回应,即 `kind` 为 `assess` 的行:`total` 总数、`failed` 失败数(未完成或报告解析不出结果,会重试一次),`results` 里 `correct` / `close` / `wrong` / `not_attempt` 各几次;老课没有这类行,全为 0。`total` / `completed` / `cancelled` / `emptyCancelled` 只统计老师回应,不含评估行,可与旧课对比;评估行仍在 `responses` 列表里)、`nudges`(沉默提醒次数)、回复等待 `replyMs`(中位数、p90、最大值);再对照副本 `server.log` 里该 session 的 `child speech`、`response ended early`、`reply wait` 行。
+3. Realtime 课没有 ASR,下面"问题诊断"里的"ASR 误识"换成读 `responses` / `responseStats`:被取消的回应(尤其 `emptyCancelled`)、`assessments`(静默评估回应,即 `kind` 为 `assess` 的行:`total` 总数、`failed` 失败数(未完成或报告解析不出结果,会重试一次),`results` 里 `correct` / `close` / `wrong` / `not_attempt` 各几次;老课没有这类行,全为 0。`total` / `completed` / `cancelled` / `emptyCancelled` 只统计老师回应,不含评估行和 `kind` 为 `late-reply` 的行(来得太晚、被应用取消的回应),可与旧课对比;评估行仍在 `responses` 列表里)、`nudges`(沉默提醒次数)、回复等待 `replyMs`(中位数、p90、最大值);再对照副本 `server.log` 里该 session 的 `child speech`、`response ended early`、`reply wait` 行。
 
 Realtime 课还输出以下字段,不要把 `session.interactionCount` 当作孩子说话的次数:
 
@@ -37,7 +37,7 @@ Realtime 课还输出以下字段,不要把 `session.interactionCount` 当作孩
 
 `interruptions` 逐条列出打断（自动、手动模式都有，原有课堂为 `null`）：
 
-- `recorded=false`：旧课次没有记录，照写「没有打断记录」，不能写成没有打断。`recorded=true` 且 `events` 为空才是没有打断。
+- `recorded=false`：没有记录，可能是旧课次或记录未写入，照写「没有打断记录」，不能写成没有打断。`recorded=true` 且 `events` 为空才是没有打断。
 - `events[]`：`ts`、`target`（屏幕目标）、`teacher`（`speaking` 在说 / `preparing` 准备中）、`responses`（`n` 对应 `responses[].n`）、`trigger`（`speech_detected` 检测到说话声，可能是回声或噪声；`pause` 暂停；`unknown`）、`decision`（仅手动模式）、`speechMs`、`teacherStopped`、`answered`（`yes` 绑定这段话的回应播完，`partial` 没说完，`no` 直到下课没出声，`not_applicable`，`unknown`）、`answerNote`。`answered` 不判断答得对不对题。`unknown` 照写「未知」，不要推测。
 - `summary` 各组合计都等于 `total`，手动模式的 `total` 含没有让老师停下的短重叠。`unlinkedCancelled` 或 `missing` 不为空时说明记录和事件对不上，要在报告里指出。
 

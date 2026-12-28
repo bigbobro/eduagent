@@ -32,7 +32,7 @@ export class InterruptionLog {
   private live = new Map<string, boolean>();
   private spoke = new Set<string>();
   private rows = new Map<string, number | null>();
-  /** Replies the app cancelled as a second answer: stopping them is not an interruption. */
+  /** Replies the app cancelled because they came too late: stopping them is not an interruption. */
   private discarded = new Set<string>();
   private playing = false;
   /** Auto mode: the child speech in progress and the interruption it opened. */
@@ -77,7 +77,10 @@ export class InterruptionLog {
     this.live.set(id, false);
     // Created while the child is still talking: the same speech is what cuts it off.
     this.speech?.event?.ids.add(id);
-    if (!input) return;
+    if (input) this.responseBound(id, input);
+  }
+  /** Which child speech a response answers, once known: a reply can be created before the commit of the speech is reported. */
+  responseBound(id: string, input: string): void {
     for (const event of this.events) {
       if (event.answerSettled || !event.input) continue;
       if (event.input === input) event.replies.add(id);
@@ -85,7 +88,7 @@ export class InterruptionLog {
       else if (!event.replyHeard && this.inputs.indexOf(event.input) >= 0 && this.inputs.indexOf(input) > this.inputs.indexOf(event.input)) this.answer(event, 'unknown', 'child_spoke_again');
     }
   }
-  /** Instead of `responseCreated`: a late second answer the app cancels at once. */
+  /** Instead of `responseCreated`: a late answer the app cancels at once. */
   responseDiscarded(id: string): void { this.discarded.add(id); }
   responseSaved(id: string, rowId: number | null): void {
     this.rows.set(id, rowId);

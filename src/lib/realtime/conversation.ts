@@ -72,7 +72,7 @@ const ASSESS_TOOL = { type: 'function', name: 'record_assessment', description: 
 type BoundTarget = PresentedTarget & { soundQuizRevision?: number };
 type RequestKind = 'opening' | 'followup' | 'present-quiz' | 'repeat' | 'pick-feedback' | 'goodbye' | 'commit' | 'nudge' | 'answer';
 interface AppRequest { id: string; kind: RequestKind; note?: string; parent?: string; quizId?: string; feedbackFor?: string; noTools?: boolean; commitTarget?: BoundTarget | null; interruptions?: Interruption[] }
-interface ResponseState { input: string | null; kind: string; transcript: string; feedbackFor?: string; replyMs?: number }
+interface ResponseState { input: string | null; kind: string; transcript: string; feedbackFor?: string; replyMs?: number; completed?: boolean; discarded?: boolean }
 const SURVIVES_SPEECH: RequestKind[] = ['present-quiz', 'goodbye'];
 function safeCode(code: string | undefined): string { return code && /^[a-z0-9_]{1,80}$/i.test(code) ? code.toUpperCase() : 'UNKNOWN'; }
 function errorCode(error: unknown, fallback: string): string { return error instanceof Error && /^[A-Z0-9_]{1,100}$/.test(error.message) ? error.message : fallback; }
@@ -115,13 +115,15 @@ export class NaturalConversation {
 
   // One entry per child utterance: the target shown at speech start, the saved assessment, the teacher's first spoken answer
   // (kept as that attempt's feedback) and how many assessor responses were tried.
-  private inputs = new Map<string, { target: BoundTarget | null; receipt?: TeachingReceipt; reply?: string; tries?: number }>();
+  private inputs = new Map<string, { target: BoundTarget | null; receipt?: TeachingReceipt; reply?: string; tries?: number; committed?: boolean }>();
   // Assessor responses in flight, by request id. They are never in `active`: the teacher's turn-taking does not wait for them.
   private assessing = new Map<string, { input: string; at: number }>();
   // Which child utterance the teacher still has to answer. `answerTimer` runs while one is due and nothing is producing it;
   // `stuckSpeech` bounds a speech start whose end is never reported (auto mode).
   private ledger = new AnswerLedger();
   private answerTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The last reply the app asked for on the child's behalf. `dropped`: the reason for it went away, so it must not be spoken. */
+  private rescueRequest: { id: string; dropped: boolean } | null = null;
   private stuckSpeech: ReturnType<typeof setTimeout> | null = null;
   private responses = new Map<string, ResponseState>();
   private finished = new Set<string>();
@@ -391,8 +393,9 @@ export class NaturalConversation {
         break;
       case 'input_audio_buffer.committed':
         if (this.manual) { this.committed(event); break; }
+        if (event.item_id && this.inputs.get(event.item_id)?.committed) break; // reported twice: already owed and assessed
         this.childSpeaking = false; this.clearStuckSpeech();
-        if (event.item_id) { if (!this.inputs.has(event.item_id)) this.inputs.set(event.item_id, { target: this.boundTarget() }); this.oweAnswer(event.item_id); this.assess(event.item_id); }
+        if (event.item_id) { if (!this.inputs.has(event.item_id)) this.inputs.set(event.item_id, { target: this.boundTarget() }); this.inputs.get(event.item_id)!.committed = true; this.oweAnswer(event.item_id); this.assess(event.item_id); }
         break;
       case 'output_audio_buffer.started':
         this.teacherHasSpoken = true; this.playing = true; this.playingSince ??= Date.now();
@@ -465,20 +468,26 @@ export class NaturalConversation {
     const request = metadata?.kind as RequestKind | undefined;
     const parent = metadata?.parent ? this.responses.get(metadata.parent) : undefined;
     // A VAD-created response answers the latest committed input; app responses only inherit their parent's input.
-    let input: string | null = null; let late = false;
-    if (!request || request === 'commit' || request === 'answer') {
+    let input: string | null = null;
+    // The app asked for this one, but the child paused, moved on or was served otherwise before it started.
+    let late = Boolean(metadata?.request && metadata.request === this.rescueRequest?.id && this.rescueRequest.dropped);
+    if (late) this.discard(response.id, 'no-longer-owed');
+    else if (!request || request === 'commit' || request === 'answer') {
       const claim = this.ledger.claimed(response.id, request === 'answer' ? 'rescue' : request ? 'app' : 'provider');
       input = claim.input; late = claim.late;
-      if (late) {
-        log.warn('late reply cancelled', { sessionId: this.session.id });
-        this.port.send({ type: 'response.cancel', response_id: response.id });
-      }
+      if (late) this.discard(response.id, 'already-answered');
     } else if (request === 'followup') { input = parent?.input ?? null; this.ledger.followed(response.id); }
     else if (this.ledger.debt?.kind === 'followup') this.dropAnswer('app-spoke');
-    this.responses.set(response.id, { input, kind: late ? LATE_REPLY_KIND : request ?? 'speech', transcript: '', feedbackFor: metadata?.feedback_for });
+    this.responses.set(response.id, { input, kind: late ? LATE_REPLY_KIND : request ?? 'speech', transcript: '', feedbackFor: metadata?.feedback_for, discarded: late });
     this.active.add(response.id);
-    if (late) this.interruptions.responseDiscarded(response.id); else this.interruptions.responseCreated(response.id, input);
+    if (!late) this.interruptions.responseCreated(response.id, input);
     beginResponseUsage(this.session);
+  }
+  /** Cancels a reply that must not be spoken any more. */
+  private discard(id: string, reason: 'already-answered' | 'no-longer-owed'): void {
+    log.warn('late reply cancelled', { sessionId: this.session.id, reason });
+    this.interruptions.responseDiscarded(id);
+    this.port.send({ type: 'response.cancel', response_id: id });
   }
   private done(event: ProviderMessage): void {
     const response = event.response; if (!response) return;
@@ -488,6 +497,7 @@ export class NaturalConversation {
     const usage = realtimeUsageSchema.safeParse(response.usage);
     recordUsage(this.session, usage.success ? usage.data : null);
     const state = this.responses.get(response.id);
+    if (state) state.completed = response.status === 'completed';
     // A completed teacher transcript also confirms teaching began if the audio-start event is missing.
     if (response.status === 'completed' && state?.transcript.trim()) this.teacherHasSpoken = true;
     const rowId = saveResponse(this.session, { kind: state?.kind ?? 'unknown', status: response.status ?? 'unknown', text: state?.transcript ?? '',
@@ -518,6 +528,11 @@ export class NaturalConversation {
     }
     // Tools in cancelled responses are never executed: an interruption discards operations that were not committed.
     const calls = (response.output ?? []).filter((item) => item.type === 'function_call');
+    if (state?.discarded) {
+      // It finished before the cancel took effect: nothing it asked for happens, but no call stays without an output.
+      for (const call of calls) if (call.call_id) this.port.send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: call.call_id, output: JSON.stringify({ ok: false, error: 'REPLY_DISCARDED', note: 'Nothing changed.' }) } });
+      return;
+    }
     if (!calls.length) { this.toolStreak = 0; return; }
     let suppressFollowup = false;
     let onlyShownCards = true;
@@ -530,8 +545,9 @@ export class NaturalConversation {
     if (suppressFollowup) this.queue = this.queue.filter((r) => r.kind !== 'followup');
     this.toolStreak++;
     this.syncState();
-    // end_sitting queued the goodbye, which is its follow-up: no extra tool follow-up response.
-    if (!this.childSpeaking && !this.pendingCommit && !suppressFollowup && !this.sitting.ended) {
+    // end_sitting queued the goodbye, which is its follow-up: no extra tool follow-up response. An answer still owed here belongs
+    // to newer speech; that answer has the tool output in front of it.
+    if (this.ledger.debt?.kind !== 'answer' && !this.childSpeaking && !this.pendingCommit && !suppressFollowup && !this.sitting.ended) {
       const noTools = onlyShownCards || this.toolStreak >= 3;
       this.queue.unshift({ id: this.requestId(), kind: 'followup', parent: response.id, noTools });
       this.ledger.chained(response.id, noTools, Date.now());
@@ -704,11 +720,20 @@ export class NaturalConversation {
   }
 
   private oweAnswer(item: string): void {
-    this.ledger.committed(item, !this.paused && !this.farewell && !this.sitting.ended, Date.now());
+    const owed = !this.paused && !this.farewell && !this.sitting.ended;
+    const early = this.ledger.committed(item, owed, Date.now());
+    const reply = early ? this.responses.get(early) : undefined;
+    if (early && reply) {
+      reply.input = item; this.interruptions.responseBound(early, item);
+      if (reply.completed && reply.transcript) this.inputs.get(item)!.reply = reply.transcript;
+    }
+    // The answer to this speech also covers what an earlier tool still had to say; left in the queue it would hold the answer back.
+    if (owed) this.queue = this.queue.filter((request) => request.kind !== 'followup' || (early !== null && request.parent === early));
     this.clearAnswerTimer();
   }
   private dropAnswer(reason: DropReason): void {
     const debt = this.ledger.drop();
+    if (this.rescueRequest && reason !== 'gave-up') this.rescueRequest.dropped = true;
     this.clearAnswerTimer();
     // A debt whose reply is already being spoken or generated is the normal case, not a missed answer.
     if (debt && (!debt.response || debt.failed) && debt.kind === 'answer') log.info('answer dropped', { sessionId: this.session.id, kind: debt.kind, reason, waitedMs: Date.now() - debt.since });
@@ -716,7 +741,7 @@ export class NaturalConversation {
   private clearAnswerTimer(): void { if (this.answerTimer) clearTimeout(this.answerTimer); this.answerTimer = null; }
   private answerIdle(): boolean {
     return this.ledger.waiting && !this.paused && !this.childSpeaking && !this.cuePending && !this.active.size && !this.inflight && !this.pendingCommit
-      && !this.queue.some((request) => request.kind === 'followup');
+      && (this.ledger.blocksAppSpeech || !this.queue.some((request) => request.kind === 'followup')); // a queued follow-up that may go out is the reply
   }
   /** Runs the grace period while a reply is due and nothing is producing it; any activity cancels it, a running one is left alone. */
   private armAnswer(): void {
@@ -736,6 +761,7 @@ export class NaturalConversation {
       else {
         log.info('answer rescued', { sessionId: this.session.id, kind: debt.kind, reason: debt.failed ? 'failed' : 'no-response', waitedMs: Date.now() - debt.since });
         const request: AppRequest = debt.kind === 'followup' ? { id: this.requestId(), kind: 'followup', parent: debt.parent, noTools: debt.noTools } : { id: this.requestId(), kind: 'answer' };
+        this.rescueRequest = { id: request.id, dropped: false };
         this.inflight = { request, timer: this.inflightTimer(request) };
         this.createResponse(request);
       }

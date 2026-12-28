@@ -103,6 +103,13 @@ describe('interruption records, auto mode', () => {
     done('r3'); audio('stopped', 'r3');
     expect((await interruptions()).events).toMatchObject([{ teacherStopped: 'yes', answered: 'yes' }]);
   });
+  it('counts a reply created before the commit was reported', async () => {
+    speaks('r1'); childStarts('i1'); audio('cleared', 'r1'); done('r1', 'cancelled', 'turn_detected');
+    feed({ type: 'input_audio_buffer.speech_stopped', item_id: 'i1', audio_end_ms: 1800 }); created('r2');
+    feed({ type: 'input_audio_buffer.committed', item_id: 'i1' });
+    audio('started', 'r2'); says('r2', '对，苹果。'); done('r2'); audio('stopped', 'r2');
+    expect((await interruptions()).events).toMatchObject([{ teacherStopped: 'yes', answered: 'yes' }]);
+  });
   it('does not take the late reply the app cancels for an interruption', async () => {
     speaks('r1'); interrupt('r1', 'i1'); childStops('i1');
     vi.advanceTimersByTime(ANSWER.graceMs + 1);
@@ -112,6 +119,7 @@ describe('interruption records, auto mode', () => {
     const { events, unlinkedCancelled } = await interruptions();
     expect(events).toMatchObject([{ trigger: 'speech_detected', teacherStopped: 'yes', answered: 'yes' }]);
     expect(unlinkedCancelled).toEqual([]);
+    expect((await report()).responseStats).toMatchObject({ total: 3, cancelled: 1, emptyCancelled: 0 }); // opening, r1, r2
   });
   it('writes unknown for a stop with no known cause and does not guess an answer', async () => {
     speaks('r1'); audio('cleared', 'r1'); done('r1', 'cancelled');
@@ -123,6 +131,7 @@ describe('interruption records, auto mode', () => {
     expect(unlinkedCancelled).toEqual([]);
     expect(markdown.split('\n').filter((line) => /^\| \d/.test(line))).toHaveLength(2);
     expect(markdown).toContain('未知');
+    expect(markdown.split('\n').at(-1)).toBe('口径：手动模式的总数含没有让老师停下的短重叠；「有回应」不判断答得对不对题；检测到的说话声可能是回声。');
   });
   it('trusts the provider reason when the cancellation is seen before the speech event', async () => {
     speaks('r1'); audio('cleared', 'r1'); done('r1', 'cancelled', 'turn_detected');
@@ -188,7 +197,7 @@ describe('lessons without interruption records', () => {
     getDb().prepare("DELETE FROM realtime_responses WHERE lesson_id = ? AND kind LIKE 'interruption%'").run(session.id);
     const data = await report();
     expect(data.interruptions).toMatchObject({ recorded: false, events: [], summary: null, unlinkedCancelled: null });
-    expect(data.interruptions!.markdown).toContain('没有打断记录');
+    expect(data.interruptions!.markdown).toBe('这节课没有打断记录，可能是旧课次或记录未写入，不能当作没有打断。');
     expect(data.responseStats).toMatchObject({ total: 3, cancelled: 1 });
   });
 });

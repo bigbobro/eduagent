@@ -1927,6 +1927,73 @@ describe('missed answers', () => {
     expect(sent.filter((e) => e.type === 'response.cancel')).toHaveLength(1);
     vi.advanceTimersByTime(GRACE); expect(kinds()).toEqual(['answer']);
   });
+  const cancels = () => sent.filter((e) => e.type === 'response.cancel').map((e) => e.response_id);
+  it.each<[string, () => void]>([
+    ['the lesson was paused', () => conversation.setPaused(true)],
+    ['the screen moved to another card', () => conversation.setPresented({ kind: 'card', id: 'milk' })],
+  ])('cancels its own request that starts after %s', (_label, change) => {
+    speech('old'); vi.advanceTimersByTime(GRACE); const request = rescue(); change();
+    created('mine', request); expect(cancels()).toContain('mine');
+    done('mine', [], 'cancelled', request); conversation.setPaused(false);
+    speech('next'); reply('ok'); vi.advanceTimersByTime(GRACE);
+    expect(kinds()).toEqual(['answer']); expect(cancels()).toEqual(['mine']);
+  });
+  it('cancels a re-sent follow-up that starts after a pause', () => {
+    speech('old'); created('r'); done('r', [call('show_card', { card_id: 'milk' })]);
+    feed({ type: 'error', error: { code: 'server_error', event_id: creates().at(-1)!.event_id } });
+    vi.advanceTimersByTime(GRACE); expect(kinds()).toEqual(['followup', 'followup']);
+    const request = rescue(); conversation.setPaused(true);
+    created('f', request); expect(cancels()).toEqual(['f']);
+  });
+  it.each(['late', 'dropped'])('runs no tool of a %s reply that finished before its cancel took effect, and closes its calls', (which) => {
+    speech('q'); vi.advanceTimersByTime(GRACE); const request = rescue();
+    if (which === 'late') { reply('mine', request); created('x'); done('x', [call('show_card', { card_id: 'milk' })]); }
+    else { conversation.setPaused(true); conversation.setPaused(false); created('x', request); done('x', [call('show_card', { card_id: 'milk' })], 'completed', request); }
+    expect(cancels()).toContain('x');
+    expect(session.memory.currentCardId).toBe('apple');
+    expect(outputs()).toEqual([expect.objectContaining({ ok: false, error: 'REPLY_DISCARDED' })]);
+    vi.advanceTimersByTime(GRACE); expect(kinds()).toEqual(['answer']);
+  });
+  describe('tools of the previous reply finishing around a new utterance', () => {
+    const start = () => feed({ type: 'input_audio_buffer.speech_started', item_id: 'new' }, { type: 'input_audio_buffer.speech_stopped', item_id: 'new' });
+    const commit = () => feed({ type: 'input_audio_buffer.committed', item_id: 'new' });
+    const tools = () => done('old', [call('show_card', { card_id: 'milk' })]);
+    it.each<[string, () => void]>([['before the commit', () => { start(); tools(); commit(); }], ['after the commit', () => { start(); commit(); tools(); }]])('answers the new utterance once when they finish %s', (_label, run) => {
+      speech('first'); created('old'); run();
+      expect(outputs()).toEqual([expect.objectContaining({ ok: true })]); expect(kinds()).toEqual([]);
+      vi.advanceTimersByTime(GRACE); expect(kinds()).toEqual(['answer']);
+      reply('r', rescue()); vi.advanceTimersByTime(GRACE); expect(kinds()).toEqual(['answer']);
+    });
+    it('still speaks about the tool when the new utterance is never committed', () => {
+      speech('first'); created('old'); start(); tools();
+      vi.advanceTimersByTime(GRACE); expect(kinds()).toEqual(['followup']);
+    });
+  });
+  it('ignores a repeated commit of the same utterance', () => {
+    const commit = () => feed({ type: 'input_audio_buffer.committed', item_id: 'a' });
+    speech('a'); commit(); expect(assessRequests()).toHaveLength(1);
+    reply('r'); assessed('a', { result: 'not_attempt' }); commit();
+    vi.advanceTimersByTime(GRACE); expect(kinds()).toEqual([]); expect(assessRequests()).toHaveLength(1);
+  });
+  describe('a reply created before the commit is reported', () => {
+    const start = () => feed({ type: 'input_audio_buffer.speech_started', item_id: 'a' }, { type: 'input_audio_buffer.speech_stopped', item_id: 'a' });
+    const commit = () => feed({ type: 'input_audio_buffer.committed', item_id: 'a' });
+    it.each<[string, () => void]>([['spoken after it', () => { created('r'); commit(); say('r', '对，apple！'); done('r'); }], ['finished before it', () => { created('r'); say('r', '对，apple！'); done('r'); commit(); }]])('counts as the answer when %s', (_label, run) => {
+      start(); run(); assessed('a');
+      const row = getDb().prepare('SELECT ai_response FROM interaction_logs WHERE lesson_id = ?').get(session.id) as Record<string, string>;
+      expect(row.ai_response).toContain('对，apple！');
+      vi.advanceTimersByTime(GRACE); expect(kinds()).toEqual([]);
+    });
+    it('is made up for once when it failed', () => {
+      start(); created('r'); done('r', [], 'failed'); commit();
+      vi.advanceTimersByTime(GRACE); expect(kinds()).toEqual(['answer']);
+    });
+    it('keeps its own tool follow-up', () => {
+      start(); created('r'); done('r', [call('show_card', { card_id: 'milk' })]); commit();
+      expect(kinds()).toEqual(['followup']); reply('f', rescue());
+      vi.advanceTimersByTime(GRACE); expect(kinds()).toEqual(['followup']);
+    });
+  });
   it('gives the reply slot to the child before a queued question prompt', () => {
     changePhase(session, 'reinforcement');
     const quiz = foodCourse.phases.reinforcement.quizzes[0];

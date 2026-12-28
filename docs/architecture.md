@@ -509,7 +509,7 @@ DATABASE_PATH="$work/lesson.db" pnpm exec tsx scripts/lesson-report-data.ts
 | --- | --- |
 | 原有课堂的词卡与话术是否一致 | 对照 `interactions` 的转写、最终话术和动作。`promptInputBreakdown` 分解上下文输入。检查 `highAvgInput`、`asrUsageNotTracked`、`ttsUsageNotTracked` 和 `tokensCorrupted` |
 | Realtime 中老师回应和孩子开口各有几次 | `responses` 逐条保留，`responseStats` 分开统计老师和评估。`childUtterances` 只计已完成且可解析的评估，失败重试的失败行不重复计。包括 `not_attempt`，遗漏或完全失败的语音不能还原 |
-| Realtime 中老师为什么停下、有没有接住孩子的话 | `interruptions` 逐条列出打断并汇总，`markdown` 可直接贴进报告。`recorded=false` 是旧课没有记录，不等于没有打断。`unlinkedCancelled`（没有对应记录的被取消回应）和 `missing`（缺失的记录序号）应为空。原有课堂为 `null`。 |
+| Realtime 中老师为什么停下、有没有接住孩子的话 | `interruptions` 逐条列出打断并汇总，`markdown` 可直接贴进报告。`recorded=false` 是没有记录（可能是旧课次或记录未写入），不等于没有打断。`unlinkedCancelled`（没有对应记录的被取消回应）和 `missing`（缺失的记录序号）应为空。原有课堂为 `null`。 |
 | 哪些话没有算作答 | `notAttempts` 的 `n` 是有效评估的序号，`ts` 是保存时间，`targetId` 是开口时绑定目标，`heard` 是模型自述。兼容旧工具名，缺 ID 时保留未知 |
 | 是否困在同一张卡 | `targetRuns` 按连续保存的 `assessment.target_id` 分段。目标改变或缺失时断段，非作答不进作答表。课程卡看 `mastered`，练习题看答对。原有课堂另有基于动作的检测 |
 | 出卡、示范和反馈是否值得复查 | Realtime 的 `turnQuality` 含 `firstCues`、`repeatedShowCard`、`praiseMismatch`、`correctionMismatch` 和对应问题轮次。缺可靠卡 ID 时重复出卡为 `null`。对照词首片段要求和换卡前后的完整发言。原有课堂的 `turnQuality` 为 `null` |
@@ -818,7 +818,7 @@ WebSocket 实验将 24 kHz PCM 直接送入 Realtime，比较单次语音回应�
 
 外放模式（2026-11-11，默认开）：浏览器在 `active.size > 0 || playing`（老师在生成或在播）期间把麦克风轨道 `enabled` 置为 false，老师转为空闲后再等 `SPEAKER_RELEASE_MS`（500 ms，让音箱尾音、蓝牙延迟和房间回声消散）才重新开麦；暂停和收尾仍然关麦。2026-11-24 起词卡声音等待和播放期间（`Run.cue`）也关麦，并且不分外放模式开关，放完同样等 500 ms 开麦：`busy = cue || (speaker && (active.size > 0 || playing))`。轨道开关只在 `RealtimeClassroom.syncMic` 一处设置。开关在 `src/lib/speaker-mode-pref.ts`（localStorage `eduagent.speakerMode`，默认开），设置 → Realtime 里的「外放模式：老师说话时不收音」，开课时读取，下一节课生效；`start` 请求带 `speaker` 字段，服务端只用于 `started` 日志。取舍：外放模式下老师说话时孩子不能插话，要等老师说完；关闭后恢复原来的全双工。原因：2026-11-11 一节外放真实课里老师被自己的回声反复打断，105 个回应中 11 个在产出任何内容前就被取消，27 次作答中 8 次丢了反馈。麦克风被关住时手动划轮的重叠判断没有事可做（孩子的声音根本进不来）。
 
-关麦不切断正在说的话：麦克风开着且孩子正在说（`childSpeaking`）时，老师开始回应或词卡声音开始等待都不关麦，等 `speech_stopped` 再关；等待中的词卡声音也等孩子说完才放。最多等 `ANSWER.stuckSpeechMs`（30 秒，防止提供方漏报说完）。暂停和收尾仍立即关麦。
+关麦不切断正在说的话：麦克风开着且孩子正在说（`childSpeaking`）时，老师开始回应或词卡声音开始等待都不关麦，等 `speech_stopped` 再关；等待中的词卡声音也等孩子说完才放。从老师和开着的麦克风开始重叠算起，每段话最多等 `CHILD_FINISH_MS`（5 秒，初值），到点立即关麦：再久老师的回声会进入提供方，变成自问自答。提供方没报说完时服务端解除阻塞的 30 秒是另一个值（`ANSWER.stuckSpeechMs`）。暂停和收尾仍立即关麦。手动划轮的停顿计时结束后，同样检查待放的声音和关麦状态。
 
 没收到的声音（只记日志）：自动划轮且外放模式开时，浏览器用 `track.clone()` 得到一条独立开关的轨道，交给本地 VAD（`local-speech.ts`）。第一个有声帧落在关麦期间，说完后就发 `overlap` 动作（`outcome: "unheard"`），服务端记 `speech not captured`：`sessionId`、`reason`（`teacher` 老师在生成或在播，`release` 老师说完后的 500 ms 内，`card-sound` 词卡声音）、`voicedMs`、`sinceTeacherMs`（老师说完多久开口，老师还在说时为 null）、`reopened`（说完时麦克风是否已重新打开）。不传也不存音频，不影响划轮、判定和沉默计时。这个数含老师自己的回声，不能当成孩子漏答数；`reason=release` 且 `reopened=true` 最有参考价值，即孩子抢在开麦前开口、开头被切掉。暂停时克隆轨道一起静音，收尾和退出时停止。检测加载失败只在控制台报错，课照常上。
 
@@ -853,11 +853,12 @@ sideband 连接失败时先记 `sideband rejected`（HTTP 状态码）或 `sideb
   - `speech_stopped` 起，应用自己的话（出题、反馈）让位给孩子的回答，直到回应创建、补发或欠账作废。告别不受此限制。
   - 提交后 `ANSWER.graceMs`（2.5 秒，初值）没有回应，或回应失败、没有声音也没有话术，应用补一次 `response.create`（`metadata.kind = "answer"`，不带额外提示）。工具后的续答丢失时重发 `followup`，讲的是当前卡。每句话最多补一次，额度不足不补，再失败就交给沉默提醒。欠账期间沉默提醒不计时。
   - 结清条件：该回应的 `output_audio_buffer.started`，或完成且有话术（连续回应共用一个输出缓冲，后一个没有自己的 started），或工具有意不续答（声音题、`end_sitting`）。声音开始事件可以晚于 `response.done`。
-  - 补发撞上提供方自动回应会被拒绝，直接丢弃。应用答完后才到的自动回应用 `response.cancel` 取消，避免答两次。
+  - 补发撞上提供方自动回应会被拒绝，直接丢弃。应用答完后才到的自动回应用 `response.cancel` 取消，避免答两次。补发请求已发出、回应还没创建时欠账作废（暂停、换卡等），这个回应一创建也取消。这两种被取消的回应即使抢先完成也不执行工具，只写回 `ok: false` 的 `function_call_output`，不留悬空调用。
+  - 事件乱序：同一 item 重复 `committed` 只算一次，不重复欠账或评估。回应在 `speech_stopped` 之后、`committed` 之前创建时，就是这句话的回答，提交时补绑输入。新回答欠账时丢掉排队的旧 `followup`，旧回应的工具输出照常写回，由新回答一并接上；说完却没有提交时，旧 `followup` 照常发出。
   - 换卡或换题、应用切换阶段、暂停、点图、「再讲一遍」、本次结束都会作废欠账。孩子接着说时由新一轮覆盖。补发不提交新音频，不增加评估或作答。
   - `speech_started` 后 `ANSWER.stuckSpeechMs`（30 秒，初值）没有结束事件，就不再阻塞应用的话。
-  - 和打断记录的对应：补发的回应绑定原来那句输入，播完后该次打断的 `answered` 记为 `yes`。应用补过之后提供方才到的回应会被立即取消，落库 `kind=late-reply`；它不是打断，不产生打断记录，也不计入报告的“被取消但没有对应打断记录”。
-  - 日志：`answer rescued`、`answer dropped`（`kind`、`reason`、`waitedMs`）、`late reply cancelled`、`speech end without commit`、`speech end never reported`，都不含内容。离线复现用 `realtime-browser-smoke.ts --mock --missed-answer`，由 `mock-speech` 的 `reply` 指定回应缺失、失败或为空。
+  - 和打断记录的对应：补发的回应绑定原来那句输入，播完后该次打断的 `answered` 记为 `yes`。上面两种被应用取消的回应落库 `kind=late-reply`；它们不是打断，不产生打断记录，也不计入报告的“被取消但没有对应打断记录”和 `responseStats` 的老师回应总数、取消数。
+  - 日志：`answer rescued`、`answer dropped`（`kind`、`reason`、`waitedMs`）、`late reply cancelled`（`reason`：`already-answered`、`no-longer-owed`）、`speech end without commit`、`speech end never reported`，都不含内容。离线复现用 `realtime-browser-smoke.ts --mock --missed-answer`，由 `mock-speech` 的 `reply` 指定回应缺失、失败或为空。
 - 沉默提醒（仅自动轮次模式）：`semantic_vad` 只在孩子说话后才创建回应，孩子不出声老师就会一直等。常量 `SILENCE = { nudgeAfterMs: 10 秒, maxNudges: 2 }`（可经构造选项 `silence` 注入测试）。条件：未暂停、本次课已开始且未结束、不在告别、孩子没在说话、没有进行中的回应或待发请求、老师音频已播完（`output_audio_buffer.stopped/cleared`）。满足后开始倒计时，期间任何一项不满足就取消；到点仍满足则排入一条 `nudge` 请求（`tool_choice: none`，一句话把问题变简单或再邀请一次，不算作答），记 `silence nudge` 日志。连续最多 2 次，孩子说话、点选图片或点“再讲一遍”后计数清零；`nudge` 不在 `SURVIVES_SPEECH` 里，孩子开口就丢弃。手动划轮模式不启用。连续三次纯工具续答后，下一次续答禁用工具，防止无进展循环。
 - 应用回应串行化：有回应进行中、孩子正在说话或暂停时不发 `response.create`；孩子开口会丢弃排队中的续答／反馈（题目示范和告别保留），VAD 回应自行接话。抢不到会话（`conversation_already_has_active_response`）的应用请求重新排队。课堂达到 done（工具或应用操作）时只排一次告别，排在工具续答之后。
 - 打断机制的踩坑结论（2026-11-01，付费实测）：曾尝试应用接管打断（`interrupt_response: false`＋1.5 秒重叠计时＋未答输入补发），已移除。实测发现 WebRTC 下提供方在 `input_audio_buffer.speech_started` 时立即清空未播的老师音频，与 `interrupt_response` 无关（提供方已知行为）；`interrupt_response: false` 只是让回应继续生成、工具照常执行，音频被截断而回应没停，比自动打断更糟。语义 VAD 报告语音结束又晚 1 到 2 秒，计时无法区分回声与真插话。因此回到提供方自动打断，应用不再有打断计时、`interrupt` 推送、`interruptPlayback` 端口方法、`reply` 请求。应用侧只保证：被取消（cancelled）回应中的工具丢弃；应用请求撞上进行中回应时（`conversation_already_has_active_response`，非 followup）重新排队。
