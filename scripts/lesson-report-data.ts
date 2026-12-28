@@ -5,6 +5,7 @@
 // never the live file.
 import path from 'path';
 import { summarizeRealtimeUsage } from '../src/lib/realtime/usage';
+import { INTERRUPTION_KIND, INTERRUPTION_LOG_KIND, type ChildAnswered, type InterruptionRecord, type InterruptionTrigger, type TeacherStopped } from '../src/lib/realtime/interruption-record';
 import fs from 'fs';
 import type { Database } from '../src/lib/db/sqlite';
 import { getCourseById } from '../src/data/courses';
@@ -53,6 +54,8 @@ export interface ReportData {
   responses: ResponseRow[];
   responseStats: ResponseStats;
   turnQuality: TurnQuality | null;
+  /** Realtime only, null for the push-to-talk classroom. */
+  interruptions: InterruptionReport | null;
   /** Realtime only: usable assessor reports; failed responses retried by the assessor do not add a second utterance. */
   childUtterances?: number;
   notAttempts?: Array<{ n: number; ts: string; targetId: string | null; heard: string }>;
@@ -71,6 +74,21 @@ export interface TurnQuality {
   selfNarration: number;
   stoppingTalk: number;
   firstCues: Array<{ cardId: string; modelled: boolean }>;
+}
+
+export interface InterruptionReport {
+  /** false: the lesson predates interruption records, which is not the same as having had none. */
+  recorded: boolean;
+  events: Array<Omit<InterruptionRecord, 'at' | 'responses'> & { ts: string;
+    /** `n` points into the report's `responses`; null when that response has no saved row. */
+    responses: Array<{ n: number | null; kind: string; status: string; text: string }> }>;
+  /** Every group adds up to `total`. */
+  summary: { total: number; trigger: Record<InterruptionTrigger, number>; teacherStopped: Record<TeacherStopped, number>; answered: Record<ChildAnswered, number> } | null;
+  /** Cross-check: cancelled teacher responses (`responses[].n`) no event accounts for, and event numbers with no readable row. Both should be empty. */
+  unlinkedCancelled: number[] | null;
+  missing: number[];
+  /** The section to paste into the report as is. */
+  markdown: string;
 }
 
 interface TargetRun { targetId: string; startTurn: number; endTurn: number; length: number; correct: number; cleared: boolean }
@@ -289,7 +307,8 @@ export async function buildReport(
     actions: safeJsonParse(r.actions, []) as unknown[],
   }));
 
-  const responses = readResponses(db, lesson.id);
+  const rawResponses = readResponses(db, lesson.id);
+  const responses = rawResponses.filter((row) => !isInterruptionRow(row)).map((row, i) => ({ n: i + 1, ts: row.ts, kind: row.kind, status: row.status, text: row.text, tools: row.tools, replyMs: row.replyMs }));
   const usage = parseTokenUsage(lesson.token_usage);
   const mode = lesson.lesson_mode === 'realtime' ? 'realtime' : 'legacy';
   const diagnostics = mode === 'realtime' ? buildRealtimeDiagnostics(responses, rows, course?.quizIds ?? []) : undefined;
@@ -354,6 +373,7 @@ export async function buildReport(
     responses,
     responseStats: buildResponseStats(responses),
     turnQuality,
+    interruptions: mode === 'realtime' ? buildInterruptions(rawResponses) : null,
     ...diagnostics,
     eval: buildEvalScorecard({
       lesson,
@@ -371,14 +391,66 @@ export async function buildReport(
   };
 }
 
-function readResponses(db: Database, lessonId: string): ResponseRow[] {
+type RawResponse = Omit<ResponseRow, 'n'> & { id: number };
+function readResponses(db: Database, lessonId: string): RawResponse[] {
   try {
-    const rows = db.prepare('SELECT timestamp, kind, status, text, tools, reply_ms FROM realtime_responses WHERE lesson_id = ? ORDER BY id ASC').all(lessonId) as
-      Array<{ timestamp: string; kind: string; status: string; text: string; tools: string; reply_ms: number | null }>;
-    return rows.map((r, i) => ({ n: i + 1, ts: r.timestamp, kind: r.kind, status: r.status, text: r.text, tools: r.tools, replyMs: r.reply_ms }));
+    const rows = db.prepare('SELECT id, timestamp, kind, status, text, tools, reply_ms FROM realtime_responses WHERE lesson_id = ? ORDER BY id ASC').all(lessonId) as
+      Array<{ id: number; timestamp: string; kind: string; status: string; text: string; tools: string; reply_ms: number | null }>;
+    return rows.map((r) => ({ id: r.id, ts: r.timestamp, kind: r.kind, status: r.status, text: r.text, tools: r.tools, replyMs: r.reply_ms }));
   } catch {
     return []; // DB from before schema v7
   }
+}
+
+function isInterruptionRow(row: { kind: string }): boolean { return row.kind === INTERRUPTION_KIND || row.kind === INTERRUPTION_LOG_KIND; }
+
+const TRIGGER_LABEL: Record<InterruptionTrigger, string> = { speech_detected: '检测到说话声', pause: '暂停', unknown: '未知' };
+const DECISION_LABEL: Record<NonNullable<InterruptionRecord['decision']>, string> = { interrupt: '达到打断时长', below_threshold: '未达到打断时长', teacher_finished: '老师已先说完', turn_dropped: '这段话被丢弃' };
+const STOPPED_LABEL: Record<TeacherStopped, string> = { yes: '停下', no: '没停', unknown: '未知' };
+const ANSWERED_LABEL: Record<ChildAnswered, string> = { yes: '有回应', partial: '回应没说完', no: '没有回应', not_applicable: '不适用', unknown: '未知' };
+const NOTE_LABEL: Record<NonNullable<InterruptionRecord['answerNote']>, string> = { child_spoke_again: '孩子又说了话', not_committed: '这段话没有提交', turn_dropped: '这段话被丢弃', audio_not_confirmed: '没确认播出' };
+
+function buildInterruptions(rows: RawResponse[]): InterruptionReport {
+  const responses = rows.filter((row) => !isInterruptionRow(row));
+  const order = new Map(responses.map((row, i) => [row.id, i + 1]));
+  const recorded = rows.some(isInterruptionRow);
+  if (!recorded) return { recorded, events: [], summary: null, unlinkedCancelled: null, missing: [], markdown: '这节课没有打断记录（早于该功能），不能当作没有打断。' };
+  const known = <K extends string>(labels: Record<K, string>, value: unknown): K => (typeof value === 'string' && Object.hasOwn(labels, value) ? value : 'unknown') as K;
+  const linked = new Set<number>();
+  const events = rows.filter((row) => row.kind === INTERRUPTION_KIND).flatMap((row) => {
+    const record = safeJsonParse(row.text, null) as InterruptionRecord | null;
+    if (!record || typeof record.n !== 'number') return [];
+    const { at, responses: ids, ...rest } = record;
+    return [{ ...rest, ts: at ?? row.ts, target: record.target ?? null, trigger: known(TRIGGER_LABEL, record.trigger), teacherStopped: known(STOPPED_LABEL, record.teacherStopped), answered: known(ANSWERED_LABEL, record.answered),
+      responses: (Array.isArray(ids) ? ids : []).map((id) => {
+        const n = id === null ? undefined : order.get(id);
+        if (n === undefined) return { n: null, kind: 'unknown', status: 'unknown', text: '' };
+        linked.add(n);
+        const { kind, status, text } = responses[n - 1];
+        return { n, kind, status, text };
+      }) }];
+  });
+  const count = <K extends string>(labels: Record<K, string>, pick: (event: (typeof events)[number]) => K) => Object.fromEntries(Object.keys(labels).map((key) => [key, events.filter((event) => pick(event) === key).length])) as Record<K, number>;
+  const summary = { total: events.length, trigger: count(TRIGGER_LABEL, (e) => e.trigger), teacherStopped: count(STOPPED_LABEL, (e) => e.teacherStopped), answered: count(ANSWERED_LABEL, (e) => e.answered) };
+  const unlinkedCancelled = responses.flatMap((row, i) => row.kind !== 'assess' && row.status === 'cancelled' && !linked.has(i + 1) ? [i + 1] : []);
+  const seen = new Set(events.map((event) => event.n));
+  const last = Math.max(rows.filter((row) => row.kind === INTERRUPTION_KIND).length, ...events.map((event) => event.n));
+  const missing = Array.from({ length: last }, (_, i) => i + 1).filter((n) => !seen.has(n));
+  const cell = (text: string) => text.replace(/\s+/g, ' ').replace(/\|/g, '\\|');
+  const totals = <K extends string>(labels: Record<K, string>, counts: Record<K, number>) => (Object.keys(labels) as K[]).map((key) => `${labels[key]} ${counts[key]}`).join('、');
+  const markdown = [
+    ...(events.length ? [
+      '| # | 时间 | 模式 | 屏幕 | 当时的回应 | 触发原因 | 说话时长 | 老师 | 孩子的话 |', '|---|---|---|---|---|---|---|---|---|',
+      ...events.map((e) => `| ${[e.n, e.ts, e.mode === 'manual' ? '手动' : '自动', e.target ? cell(e.target.id) : '未知',
+        `${e.teacher === 'speaking' ? '在说' : '准备中'}：${e.responses.map((r) => r.n === null ? '未知' : cell(`#${r.n} ${r.kind} ${r.text.length > 40 ? `${r.text.slice(0, 40)}…` : r.text}`.trim())).join('；') || '未知'}`,
+        TRIGGER_LABEL[e.trigger] + (e.decision ? `（${DECISION_LABEL[e.decision] ?? '未知'}）` : ''), typeof e.speechMs === 'number' ? `${e.speechMs} ms` : e.trigger === 'pause' ? '不适用' : '未知',
+        STOPPED_LABEL[e.teacherStopped], ANSWERED_LABEL[e.answered] + (e.answerNote ? `（${NOTE_LABEL[e.answerNote] ?? '未知'}）` : '')].join(' | ')} |`),
+      '', `共 ${summary.total} 次。触发：${totals(TRIGGER_LABEL, summary.trigger)}。老师：${totals(STOPPED_LABEL, summary.teacherStopped)}。孩子的话：${totals(ANSWERED_LABEL, summary.answered)}。`,
+    ] : ['记录已开启，这节课没有打断。']),
+    ...(unlinkedCancelled.length ? [`⚠️ 被取消但没有对应打断记录的回应：${unlinkedCancelled.map((n) => `#${n}`).join('、')}。`] : []),
+    ...(missing.length ? [`⚠️ 缺失或读不出的打断记录：${missing.join('、')}。`] : []),
+  ].join('\n');
+  return { recorded, events, summary, unlinkedCancelled, missing, markdown };
 }
 
 function buildResponseStats(responses: ResponseRow[]): ResponseStats {

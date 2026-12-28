@@ -263,8 +263,12 @@ export function updateRealtimeFeedback(lessonId: string, turnId: string, text: s
 }
 
 export interface RealtimeResponseRow { kind: string; status: string; text: string; tools: string; replyMs?: number | null }
-/** One row per provider response: what the teacher said, which tools it called, how long the child waited. Teacher text only. */
-export function insertRealtimeResponse(lessonId: string, row: RealtimeResponseRow): void {
-  getDb().prepare('INSERT INTO realtime_responses (lesson_id, timestamp, kind, status, text, tools, reply_ms) VALUES (?, ?, ?, ?, ?, ?, ?)')
+/** One row per provider response: what the teacher said, which tools it called, how long the child waited. Teacher text only. Interruption records (interruptions.ts) share the table. Returns the row id. */
+export function insertRealtimeResponse(lessonId: string, row: RealtimeResponseRow): number {
+  const { lastInsertRowid } = getDb().prepare('INSERT INTO realtime_responses (lesson_id, timestamp, kind, status, text, tools, reply_ms) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run(lessonId, new Date().toISOString(), row.kind, row.status, row.text, row.tools, row.replyMs ?? null);
+  return Number(lastInsertRowid);
+}
+export function updateRealtimeResponse(lessonId: string, id: number, text: string): void {
+  getDb().prepare('UPDATE realtime_responses SET text = ? WHERE id = ? AND lesson_id = ?').run(text, id, lessonId);
 }

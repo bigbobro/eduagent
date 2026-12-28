@@ -350,7 +350,7 @@ describe('natural conversation input binding and tool execution', () => {
     } finally { info.mockRestore(); clock.mockRestore(); }
   });
   it('stores one row per response with kind, status, text, tools and the reply wait', () => {
-    const rows = () => getDb().prepare('SELECT kind, status, text, tools, reply_ms FROM realtime_responses WHERE lesson_id = ? ORDER BY id').all(session.id) as Array<{ kind: string; status: string; text: string; tools: string; reply_ms: number | null }>;
+    const rows = () => getDb().prepare('SELECT kind, status, text, tools, reply_ms FROM realtime_responses WHERE lesson_id = ? AND kind = \'speech\' ORDER BY id').all(session.id) as Array<{ kind: string; status: string; text: string; tools: string; reply_ms: number | null }>;
     const say = (id: string, text: string) => feed({ type: 'response.output_audio_transcript.delta', response_id: id, delta: text });
     feed({ type: 'input_audio_buffer.speech_started', item_id: 'w1' }, { type: 'input_audio_buffer.speech_stopped', item_id: 'w1' }, { type: 'input_audio_buffer.committed', item_id: 'w1' });
     created('r1'); feed({ type: 'output_audio_buffer.started', response_id: 'r1' }); say('r1', 'Great apple!');
@@ -374,7 +374,7 @@ describe('natural conversation input binding and tool execution', () => {
       call('start_practice', {}), call('end_sitting', {}),
     ];
     created('tools'); done('tools', toolCalls, 'cancelled');
-    expect(getDb().prepare('SELECT tools FROM realtime_responses WHERE lesson_id = ?').get(session.id)).toEqual({
+    expect(getDb().prepare('SELECT tools FROM realtime_responses WHERE lesson_id = ? AND kind = \'speech\'').get(session.id)).toEqual({
       tools: 'show_card(milk),show_card(?),show_card(?),show_card(?),show_card(?),start_practice,end_sitting',
     });
     expect(session.memory.currentCardId).toBe('apple');

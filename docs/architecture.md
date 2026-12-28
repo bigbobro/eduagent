@@ -509,6 +509,7 @@ DATABASE_PATH="$work/lesson.db" pnpm exec tsx scripts/lesson-report-data.ts
 | --- | --- |
 | 原有课堂的词卡与话术是否一致 | 对照 `interactions` 的转写、最终话术和动作。`promptInputBreakdown` 分解上下文输入。检查 `highAvgInput`、`asrUsageNotTracked`、`ttsUsageNotTracked` 和 `tokensCorrupted` |
 | Realtime 中老师回应和孩子开口各有几次 | `responses` 逐条保留，`responseStats` 分开统计老师和评估。`childUtterances` 只计已完成且可解析的评估，失败重试的失败行不重复计。包括 `not_attempt`，遗漏或完全失败的语音不能还原 |
+| Realtime 中老师为什么停下、有没有接住孩子的话 | `interruptions` 逐条列出打断并汇总，`markdown` 可直接贴进报告。`recorded=false` 是旧课没有记录，不等于没有打断。`unlinkedCancelled`（没有对应记录的被取消回应）和 `missing`（缺失的记录序号）应为空。原有课堂为 `null`。 |
 | 哪些话没有算作答 | `notAttempts` 的 `n` 是有效评估的序号，`ts` 是保存时间，`targetId` 是开口时绑定目标，`heard` 是模型自述。兼容旧工具名，缺 ID 时保留未知 |
 | 是否困在同一张卡 | `targetRuns` 按连续保存的 `assessment.target_id` 分段。目标改变或缺失时断段，非作答不进作答表。课程卡看 `mastered`，练习题看答对。原有课堂另有基于动作的检测 |
 | 出卡、示范和反馈是否值得复查 | Realtime 的 `turnQuality` 含 `firstCues`、`repeatedShowCard`、`praiseMismatch`、`correctionMismatch` 和对应问题轮次。缺可靠卡 ID 时重复出卡为 `null`。对照词首片段要求和换卡前后的完整发言。原有课堂的 `turnQuality` 为 `null` |
@@ -822,6 +823,13 @@ sideband 连接失败时先记 `sideband rejected`（HTTP 状态码）或 `sideb
 课堂边界日志（info）：`battle started` 在第一张战斗卡已提交、向浏览器发战斗开始事件时记录 `sessionId` 和 `elapsedMs`（本次课已上时长，不计暂停）；`sitting end settled` 在评估等待结束、真正发 `sitting-ended` 时记录 `sessionId`、`waitedMs`、`pending`（进入 endSitting 时的在途评估数）和 `timedOut`（是否因等待超时结束）。2026-11-15 起同时记录 `battleAttempts`、`battleCorrect`、`battleMastered`，从第一张战斗卡成功提交后累计成功保存的评估作答及其中 correct、mastered 的数，不算 not_attempt、保存被拒或重复结果；最后在途评估结算后再写总数，没有战斗时均为 0。第一笔战斗作答可能是孩子最后一笔教学作答，因为计数从首张战斗卡提交时开始，而该作答的评估可能稍后才保存。没有在途评估时也记一条，等待为 0；不含音频、话术、转写或参数正文。
 
 回应记录（2026-11-11）：表 `realtime_responses`（v7 加表迁移，可重复执行，只增不改）每个提供方回应在第一次 `response.done` 时写一行：`lesson_id`、`timestamp`、`kind`（`speech` 表示 VAD 自动创建，`assess` 是不出声的评估回应，其余是应用请求种类 opening/followup/present-quiz/repeat/pick-feedback/goodbye/commit/nudge）、`status`（completed/cancelled/failed/incomplete）、`text`（老师这次说的话，被取消时可能只有一部分或为空，上限 4000 字；`assess` 行存的是评估回应的工具参数原文，即它的判定）、`tools`（逗号分隔；老师回应的换卡或声音题写 `show_card(<课程卡 id>)` 或 `play_sound(<课程卡 id>)`，仅留已知课程卡 id，未知卡或坏参数保留工具名、括号内写 `?`；`start_practice`、`end_sitting` 仍只写名字；评估回应写 `record_assessment(<开口时绑定的课程卡或练习题 id>)`，无绑定时仍写 `record_assessment`；旧记录的无括号工具名仍可读；被取消回应里的工具只记录，仍不执行）、`reply_ms`。只存老师的话和评估回应的判定（其中 `heard` 是模型自述听到的词），孩子的音频不存；写进库不写进日志；写入失败只记一条 warn（`response record failed`），不影响上课。先完成后被以 cancelled 再报的回应保留原来的 completed 行。删除孩子档案时同事务删除这些行。`scripts/lesson-report-data.ts` 输出 `responses` 和 `responseStats`（老师回应的总数、取消数、未出声就被取消数，评估回应的总数、失败数和结果分布，回复等待的中位数、p90、最大值；评估回应不计入老师回应的那几项，便于和此前的课对比）。回复等待日志 `reply wait`（`sessionId`、`replyMs`，仅自动划轮）：孩子停止说话到老师音频开始播的时间。提供方报告语音结束偏晚，所以停止时刻用估计值：`speech_started` 的到达时刻加上由 `audio_end_ms - audio_start_ms` 算出的说话时长；`output_audio_buffer.started` 到达时算差值，若带的 `response_id` 对应已知回应，则把它写入该回应的 `reply_ms`；新的 `speech_started` 会清掉未用的估计。同时改了两处提示词：SITTING 段要求教完约 4 到 6 个词而应用的收尾提示还没到时，不告诉孩子要停，也不再多开新词，而是用新情境、不给示范的回忆和课程目标句继续练这些词（2026-11-14 起，这条只在整门课还有未过关的词时成立；`[app] State` 显示没有剩余词时，不论时间，立刻调用 `start_practice`，不再回忆空转）；评估的 `heard` 只写听到的音或词（可为空字符串），评论和提示说明写进 `evidence`。
+
+打断记录（2026-12-28）：`src/lib/realtime/interruptions.ts` 的 `InterruptionLog` 旁听 provider 事件和应用自己的决定，两种划轮模式都逐次记录。它不发命令、不参与判断，写入失败只记 warn，课堂行为不变。记录复用 `realtime_responses`，没有改表结构：`start()` 写一行 `kind=interruption_log`（表示这节课开了记录，用来区分“没有打断”和“旧课没有记录”），每次打断一行 `kind=interruption`，`text` 是 JSON（形状见 `interruption-record.ts`），发生时先插入，结果明确后更新同一行，进程中断时未定的字段保留 `unknown`。这两种行不是提供方回应，统计回应时要排除。
+
+- 何时记一条：老师在生成或在播时检测到说话声（手动模式含没到打断时长的短重叠）、此时按下暂停，或回应被取消、音频被清空却找不到原因（触发原因写 `unknown`）。`speech_detected` 是检测器的判断，可能是回声或噪声。外放模式下老师说话时不收音，因此通常只有暂停类记录。
+- 字段：时间、屏幕目标、老师在说还是准备中、当时的回应（行 id）、触发原因、手动模式的决定 `decision`、说话时长、`teacherStopped`（收到取消或清空为 `yes`，自己播完为 `no`）、`answered`。
+- `answered` 只看绑定到这段话的回应有没有播完：`yes` 播完，`partial` 开了口但被截断或没确认播完，`no` 到下课都没有出声，`unknown` 判断不了（例如还没答孩子又说了话，老师随后回应的是后一段）。它不判断答得对不对题。
+- 只存标识、时间、时长和结果，不存孩子的音频或说话内容。每条结果同时写一行 `interruption` 日志，字段相同。删除孩子档案时随表一起删除。
 
 指令措辞同步收紧（2026-11-11）：每轮控制在一两句、约五秒；不用固定的“轮到你了”收尾，也不连续用同一个开场词；不对孩子说“目标词”，也不评论是否有提示或帮助。
 

@@ -35,6 +35,12 @@ Realtime 课还输出以下字段,不要把 `session.interactionCount` 当作孩
 - `targetRuns`:按 `interaction_logs.model_calls.assessment.target_id` 对连续保存的作答分段。每段的 `targetId`、`startTurn` / `endTurn`(作答记录轮次)、`length`、`correct`、`cleared` 分别表示目标、起止轮次、作答数、正确数、是否在段内过关(课程卡看 `mastered`,练习题看正确作答)。目标改变或某条记录没有目标时断段;「不算」不进作答记录,因此不打断此处连续性。
 - `responses[].tools`:换卡现在留作 `show_card(<课程卡 id>)`,未知卡或坏参数是 `show_card(?)`;评估留作 `record_assessment(<绑定目标 id>)`,无绑定仍是 `record_assessment`。`start_practice` / `end_sitting` 仍只有名字,多个工具逗号分隔。旧的无括号写法仍可读。
 
+`interruptions` 逐条列出打断（自动、手动模式都有，原有课堂为 `null`）：
+
+- `recorded=false`：旧课次没有记录，照写「没有打断记录」，不能写成没有打断。`recorded=true` 且 `events` 为空才是没有打断。
+- `events[]`：`ts`、`target`（屏幕目标）、`teacher`（`speaking` 在说 / `preparing` 准备中）、`responses`（`n` 对应 `responses[].n`）、`trigger`（`speech_detected` 检测到说话声，可能是回声或噪声；`pause` 暂停；`unknown`）、`decision`（仅手动模式）、`speechMs`、`teacherStopped`、`answered`（`yes` 绑定这段话的回应播完，`partial` 没说完，`no` 直到下课没出声，`not_applicable`，`unknown`）、`answerNote`。`answered` 不判断答得对不对题。`unknown` 照写「未知」，不要推测。
+- `summary` 各组合计都等于 `total`，手动模式的 `total` 含没有让老师停下的短重叠。`unlinkedCancelled` 或 `missing` 不为空时说明记录和事件对不上，要在报告里指出。
+
 `turnQuality` 为 Realtime 的回合质量统计，原有课堂为 `null`：
 
 - `englishLeading`：老师带文字的发言，第一个中文字前有至少 4 个英文单词的条数；全英文发言满足词数时也计入。`englishOnly`：没有中文字的发言条数。都不计告别和评估行。
@@ -77,6 +83,10 @@ Realtime 基本信息使用 `tokens.realtime`。`complete=false` 表示用量不
 |---|---|---|---|
 
 按 `eval.teachingLoop.words` 读取 `attempts`、`correct` 和 `cleared`，同时标注 `clearRateSource`。原有课堂区分 R-C 与历史回退，Realtime 依据已提交的模型过关判定。跟读正确、老师表扬、游戏命中和跨课累计星级各有含义。对话文本只作定位线索，不能从转写字面重算发音、独立回忆或掌握程度。
+
+### 打断记录（仅 Realtime）
+
+原样贴上 `interruptions.markdown`，不改数字，不补写「未知」。
 
 ### 问题诊断
 
