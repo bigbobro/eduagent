@@ -1,13 +1,15 @@
 /** Echo bench page: teacher audio arrives over a local WebRTC loopback, the classroom's VAD listens to the echo-cancelled mic. */
 import { MicVAD } from '@ricky0123/vad-web';
 import { MANUAL_TURN } from '../../src/lib/realtime/manual-turn';
-import { FRAME_MS, judge, SegmentRecorder, summarizeQuiet, summarizeTrials, type OutputKind, type Round, type TrialResult, type TrialWindow } from './analysis';
+import { audioChanges, FRAME_MS, judge, SegmentRecorder, summarizeQuiet, summarizeTrials, type AudioChange, type AudioState, type InputKind, type OutputKind, type Round, type TrialResult, type TrialWindow } from './analysis';
 
 interface Config { fake: boolean; quietMs: number; fakeQuietAtMs: number }
-interface AudioState { output: OutputKind; outputKey: string; input: OutputKind; volume: number | null; muted: boolean }
 type Device = Round['device'];
 
 const WORDS = ['apple', 'dog', 'cat', 'banana', 'red', 'bird', 'milk', 'fish', 'blue', 'happy'];
+const OUTPUT_NAMES: Record<OutputKind, string> = { 'builtin-speaker': '电脑内置音箱', 'wired-headphones': '耳机插孔上的设备', bluetooth: '蓝牙设备', usb: 'USB 设备', other: '其他设备', unknown: '没有认出的设备' };
+const INPUT_NAMES: Record<InputKind, string> = { 'builtin-mic': '电脑内置麦克风', 'wired-mic': '耳机插孔上的麦克风', bluetooth: '蓝牙麦克风', usb: 'USB 麦克风', other: '其他麦克风', unknown: '没有认出的麦克风' };
+const AUDIO_CHECK_MS = 3000; const LOW_VOLUME = 20;
 const TRIAL_MS = 3000; const REST_MS = 2000;
 const byId = (id: string) => document.getElementById(id)!;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -39,7 +41,41 @@ async function post(path: string, body: unknown): Promise<void> {
   const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   if (!response.ok) throw new Error(`结果没有存下来（${response.status}）`);
 }
-const audioState = async (): Promise<AudioState> => (await fetch('/audio')).json();
+async function audioState(): Promise<AudioState> {
+  const response = await fetch('/audio');
+  if (!response.ok) throw new Error('读不到电脑的音量和播放设备');
+  return response.json();
+}
+/** Compares volume and devices with the start of the test every few seconds; a change that is undone later still counts. */
+function watchAudio(before: AudioState) {
+  const seen = new Set<AudioChange>();
+  const check = async () => {
+    try { audioChanges(before, await audioState()).forEach((change) => seen.add(change)); } catch { seen.add('unreadable'); }
+  };
+  let pending = Promise.resolve();
+  const timer = setInterval(() => { pending = pending.then(check); }, AUDIO_CHECK_MS);
+  return { stop: () => clearInterval(timer), async finish() { clearInterval(timer); await pending; await check(); return Array.from(seen); } };
+}
+
+/** Step 2: returns the state the test starts from, once the output fits the round. */
+async function prepareAudio(device: Device): Promise<{ before: AudioState; confirmedLoudspeaker: true | null }> {
+  const step = '第 2 步，共 4 步';
+  let confirmedKey: string | null = null;
+  while (true) {
+    const shown = await audioState();
+    show(step, '把音量调到平时上课的大小', `现在应该能听到老师在说话，之后会一直说。\n播放设备：${OUTPUT_NAMES[shown.output]}　麦克风：${INPUT_NAMES[shown.input]}\n\n坐在平时上课的位置，用平时上课的麦克风。请不要为了过关特意调小音量。\n点按钮后就不要再调音量或换设备。3 分钟内请不要说话，也不要碰桌子和键盘。`);
+    await choose('音量好了，开始安静测试');
+    const before = await audioState();
+    if (config.fake) return { before, confirmedLoudspeaker: null };
+    const blocked = before.muted || before.volume === 0 ? '电脑现在是静音，请先调大音量。'
+      : device === 'headphones' && before.output === 'builtin-speaker' ? '声音还在从电脑音箱放出来，请先连接耳机，并在系统设置的「声音 → 输出」里选中它。' : '';
+    if (blocked) { show(step, '还不能开始', blocked); await choose('改好了'); continue; }
+    if (device === 'headphones' || before.output === 'builtin-speaker') return { before, confirmedLoudspeaker: null };
+    if (before.outputKey === confirmedKey) return { before, confirmedLoudspeaker: true };
+    show(step, '声音是从音箱放出来的吗？', `检测到的播放设备是：${OUTPUT_NAMES[before.output]}。\n这一轮测的是外放。如果是耳机，请先断开，再点「已换成音箱」。`);
+    confirmedKey = await choose('已换成音箱，重新检查', '确认是音箱，不是耳机') === 1 ? before.outputKey : null;
+  }
+}
 
 /** Same capture constraints, playback element and connection shape as RealtimeClassroom; the far end is a second local connection. */
 async function connect() {
@@ -128,26 +164,17 @@ async function prompts(step: string, title: string, text: string, words: string[
 }
 
 async function runRound(device: Device): Promise<Round> {
+  let watch: ReturnType<typeof watchAudio> | null = null;
   show('准备', '正在打开麦克风…', '如果弹出权限提示，请点「允许」。');
   const bench = await connect();
   try {
     const { recorder } = bench;
     const micHeardBeforeTest = await micCheck(bench);
     bench.startTeacher();
-    let before: AudioState;
-    while (true) {
-      show('第 2 步，共 4 步', '把音量调到平时上课的大小', '现在应该能听到老师在说话，之后会一直说。\n坐在平时上课的位置。请不要为了过关特意调小音量。\n\n点下面的按钮后，3 分钟内请不要说话，也不要碰桌子和键盘。');
-      await choose('音量好了，开始安静测试');
-      before = await audioState();
-      if (config.fake) break;
-      const wrong = before.muted || before.volume === 0 ? '电脑现在是静音，请先调大音量。'
-        : device === 'headphones' && before.output === 'builtin-speaker' ? '声音还在从电脑音箱放出来，请先连接耳机，并在系统设置的「声音 → 输出」里选中它。'
-          : device === 'speaker' && before.output === 'wired-headphones' ? '声音在从耳机放出来，请先拔掉耳机。' : '';
-      if (!wrong) break;
-      show('第 2 步，共 4 步', '还不能开始', wrong); await choose('改好了');
-    }
+    const { before, confirmedLoudspeaker } = await prepareAudio(device);
     if (config.fake) await sleep(Math.max(0, bench.openedAt + config.fakeQuietAtMs - performance.now()));
     show('第 3 步，共 4 步', '安静，不要说话', '老师会继续说话。请等倒计时结束。');
+    watch = watchAudio(before);
     await countdown(3000); // let the click and the chair settle
     const from = performance.now(); const startFrames = recorder.frames; const teacherBefore = await bench.teacherAudio();
     await countdown(config.quietMs);
@@ -157,30 +184,33 @@ async function runRound(device: Device): Promise<Round> {
     const quiet = summarizeQuiet(recorder.segments, from, to);
     const repeat = await prompts('第 4 步，共 4 步：跟读', '看到单词就小声读一遍', '老师还在说话，不用管。每个单词读一次，看到「…」就停。', WORDS, recorder);
     const interject = await prompts('第 4 步，共 4 步：插话', '看到「等一下」就说一遍', '用平常的声音说。看到「…」就停。', WORDS.map(() => '等一下'), recorder);
-    const end = performance.now(); const teacherAfter = await bench.teacherAudio(); const after = await audioState();
+    const end = performance.now(); const teacherAfter = await bench.teacherAudio(); const changedDuring = await watch.finish();
     const seconds = teacherAfter.seconds - teacherBefore.seconds;
     const coverage = (frames: number, ms: number) => frames * FRAME_MS / ms;
     const checks = {
       micHeardBeforeTest, echoCancellation: bench.settings.echoCancellation,
       frameCoverage: bench.micLive() ? Number(Math.min(1, coverage(quietFrames, to - from), coverage(recorder.frames - startFrames, end - from)).toFixed(3)) : 0,
       teacherLevel: teacherAfter.playing && seconds > 0 ? Number(Math.sqrt(Math.max(0, teacherAfter.energy - teacherBefore.energy) / seconds).toFixed(4)) : 0,
-      outputVolume: before.volume, outputMuted: before.muted || after.muted || after.volume === 0, outputChanged: before.outputKey !== after.outputKey,
+      outputVolume: before.volume, outputMuted: before.muted, changedDuring,
     };
     // Settings only: no device labels or IDs, which can carry a person's name.
     const micSettings = Object.fromEntries(['echoCancellation', 'noiseSuppression', 'autoGainControl', 'channelCount', 'sampleRate', 'latency'].map((key) => [key, bench.settings[key] ?? null]));
-    return { device, output: before.output, input: before.input, outputVolumeEnd: after.volume, micSettings, checks, quiet, repeat, interject, verdict: judge(quiet, repeat, checks) };
-  } finally { bench.close(); }
+    return { device, output: before.output, input: before.input, confirmedLoudspeaker, micSettings, checks, quiet, repeat, interject, verdict: judge(quiet, repeat, checks) };
+  } finally { watch?.stop(); bench.close(); }
 }
 
 const deviceName = (device: Device) => device === 'speaker' ? '外放' : '耳机';
 function showResult(round: Round): void {
-  const { quiet, repeat, interject, verdict } = round;
+  const { quiet, repeat, interject, verdict, checks } = round;
   const title = { pass: '过关', fail: '没过关', invalid: '这次不算，请重测' }[verdict.status];
   const longest = Math.max(0, ...quiet.detections.map((d) => d.spanMs));
   show(`${deviceName(round.device)}结果`, `${deviceName(round.device)}：${title}`, [
     ...verdict.reasons, verdict.reasons.length ? '' : null,
     `安静时误检：${quiet.falseDetections} 次，最长 ${(longest / 1000).toFixed(1)} 秒`,
     `听到跟读：${repeat.detected}/${repeat.trials}　听到「等一下」：${interject.detected}/${interject.trials}`,
+    `播放设备：${OUTPUT_NAMES[round.output]}　麦克风：${INPUT_NAMES[round.input]}`,
+    checks.outputVolume === null ? '测试时音量：读不到' : `测试时音量：${checks.outputVolume}%`,
+    checks.outputVolume !== null && checks.outputVolume < LOW_VOLUME ? '音量偏低，比平时上课小就重测。' : null,
     '结果已保存。这是成人的声音，不能代表孩子。',
   ].filter((line) => line !== null).join('\n'), verdict.status);
 }
