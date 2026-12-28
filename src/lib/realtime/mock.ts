@@ -88,7 +88,7 @@ export class MockRealtimeCall implements RealtimeCall {
       const fault = utterance.kind === 'attempt' ? utterance.reply : undefined;
       this.missed = fault ? utterance : undefined;
       if (fault === 'failed' || fault === 'empty') this.respondSilently(fault);
-      else if (!fault && (this.interruptResponse || !this.active)) this.respond(null, this.decide(utterance));
+      else if (!fault && (this.interruptResponse || !this.active)) this.respond(null, this.decide(utterance), utterance.kind === 'chat' ? utterance.playMs : undefined);
     });
   }
   private decide(utterance: MockUtterance): { name: string; arguments: string } | undefined {
@@ -128,7 +128,7 @@ export class MockRealtimeCall implements RealtimeCall {
     later(Math.floor(this.step / 2), () => this.emit({ type: 'response.done', response: { id, status: 'completed', metadata, usage,
       output: [{ type: 'function_call', name: 'record_assessment', call_id: `mock_call_${id}`, arguments: JSON.stringify(report) }] } }));
   }
-  private respond(metadata: Record<string, string> | null, call?: { name: string; arguments: string }): void {
+  private respond(metadata: Record<string, string> | null, call?: { name: string; arguments: string }, playMs?: number): void {
     if (this.active) { setTimeout(() => this.emit({ type: 'error', error: { code: 'conversation_already_has_active_response', event_id: metadata?.request } }), 0); return; }
     const id = `mock_resp_${++this.responses}`;
     const active = { id, metadata, timers: [] as ReturnType<typeof setTimeout>[] };
@@ -156,7 +156,7 @@ export class MockRealtimeCall implements RealtimeCall {
       }
       this.emit({ type: 'response.done', response: { id, status: 'completed', metadata, usage, output } });
     });
-    later(this.manual ? Math.max(this.step * 4, MockRealtimeCall.MANUAL_PLAY_MS) : this.step * 4, () => { if (this.playing === id) { this.playing = null; this.emit({ type: 'output_audio_buffer.stopped', response_id: id }); } });
+    later(Math.max(this.step * 4, playMs ?? (this.manual ? MockRealtimeCall.MANUAL_PLAY_MS : 0)), () => { if (this.playing === id) { this.playing = null; this.emit({ type: 'output_audio_buffer.stopped', response_id: id }); } });
   }
   /** An automatic reply the child never hears: it fails, or completes without any output. */
   private respondSilently(fault: 'failed' | 'empty'): void {

@@ -34,12 +34,16 @@ export const realtimeRequestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('pause'), ...owner, paused: z.boolean() }),
   // Experimental manual-turn mode only: the child started/stopped speaking (browser-local VAD or the test script).
   z.object({ action: z.literal('speech'), ...owner, phase: z.enum(['start', 'end']), voicedMs: z.number().min(0).max(600_000).optional() }),
+  // Speech the page noticed but never sent, because its microphone was closed. Counts and reasons only, no audio.
+  z.object({ action: z.literal('overlap'), ...owner, outcome: z.literal('unheard'), reason: z.enum(['teacher', 'release', 'card-sound']),
+    voicedMs: z.number().min(0).max(600_000), sinceTeacherMs: z.number().min(0).max(600_000).nullable(), reopened: z.boolean() }),
   // Offline transport only: the controlled provider double "hears" a labelled utterance. `reply` makes its automatic reply go missing.
   z.object({ action: z.literal('mock-speech'), ...owner, utterance: z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('attempt'), reply: z.enum(['none', 'failed', 'empty']).optional() }), z.object({ kind: z.literal('request'), cardId: z.string().min(1) }), z.object({ kind: z.literal('chat') }),
+    z.object({ kind: z.literal('attempt'), reply: z.enum(['none', 'failed', 'empty']).optional() }), z.object({ kind: z.literal('request'), cardId: z.string().min(1) }), z.object({ kind: z.literal('chat'), playMs: z.number().int().min(100).max(10_000).optional() }),
   ]) }),
 ]);
 type RealtimeRequest = z.infer<typeof realtimeRequestSchema>;
+export type UnheardSpeech = Pick<Extract<RealtimeRequest, { action: 'overlap' }>, 'reason' | 'voicedMs' | 'sinceTeacherMs' | 'reopened'>;
 export type MockUtterance = Extract<RealtimeRequest, { action: 'mock-speech' }>['utterance'];
 export const realtimeUsageSchema = z.object({
   total_tokens: z.number().int().nonnegative().optional(),

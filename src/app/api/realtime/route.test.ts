@@ -123,3 +123,17 @@ it('accepts speech signals only in the experimental manual-turn mode, and only f
   expect((await POST(request({ action: 'speech', ...owner, phase: 'sideways' }))).status).toBe(400);
   expect((await POST(request({ action: 'speech', sessionId: body.sessionId, learnerId: 'another-child', phase: 'start' }))).status).toBe(409);
 });
+it('logs speech the closed microphone missed as a reason and lengths, only from the owner', async () => {
+  vi.stubEnv('VOICE_MOCK', 'true'); resetConfig();
+  const line = vi.spyOn(console, 'log').mockImplementation(() => {});
+  const body = await (await POST(request({ action: 'start', courseId: 'animals', learnerId: 'test-learner', fresh: true }))).json();
+  const report = { action: 'overlap', sessionId: body.sessionId, learnerId: 'test-learner', outcome: 'unheard', reason: 'release', voicedMs: 640, sinceTeacherMs: 210, reopened: true };
+  expect((await POST(request({ ...report, learnerId: 'another-child' }))).status).toBe(409);
+  expect((await POST(request({ ...report, reason: 'apple' }))).status).toBe(400);
+  expect((await POST(request({ ...report, voicedMs: -1 }))).status).toBe(400);
+  const missed = () => line.mock.calls.map((call) => JSON.stringify(call)).filter((text) => text.includes('speech not captured'));
+  expect(missed()).toHaveLength(0);
+  expect((await POST(request(report))).status).toBe(200);
+  expect(missed()).toHaveLength(1);
+  line.mockRestore();
+});
