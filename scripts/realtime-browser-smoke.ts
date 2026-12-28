@@ -17,6 +17,9 @@ const live = args.includes('--live');
 const manualTurn = args.includes('--manual-turn');
 // Home 「从头复习」 entry: open the lesson with ?fresh=1, which the page drops from the URL once the lesson started.
 const fresh = args.includes('--fresh');
+// Offline only: the provider's automatic reply goes missing (never created, failed, empty) and the app must answer once.
+const missedAnswer = args.includes('--missed-answer');
+if (missedAnswer && (live || manualTurn)) throw new Error('--missed-answer is an offline auto-turn scenario');
 if (live === args.includes('--mock')) throw new Error('Choose --live or --mock explicitly');
 const course = getCourseById(option('--course', 'animals')) as Course;
 if (!course) throw new Error('Unknown course');
@@ -197,7 +200,7 @@ async function main() {
     };
     // Mock: tell the offline provider what kind of utterance this is, then inject the audio. Manual turn: the page's VAD
     // detects it and sends the speech signals itself, so the script sends none.
-    const speak = async (utterance: { kind: 'attempt' } | { kind: 'request'; cardId: string } | { kind: 'chat' }, audio: string, label: string = utterance.kind) => {
+    const speak = async (utterance: { kind: 'attempt'; reply?: 'none' | 'failed' | 'empty' } | { kind: 'request'; cardId: string } | { kind: 'chat' }, audio: string, label: string = utterance.kind) => {
       if (!live) {
         const response = await fetch(`${base}/api/realtime`, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'mock-speech', sessionId, learnerId: learner.id, utterance }) });
         if (!response.ok) throw new Error(`mock speech HTTP ${response.status}`);
@@ -246,6 +249,22 @@ async function main() {
     await page.screenshot({ path: path.join(out, 'requested-card.png') });
     await quiet('after switch');
 
+    if (missedAnswer) {
+      const teacherLines = async () => page.locator('.p2-message:not(.p2-me)').count();
+      const missed: Record<string, number> = {}; results.missedAnswerMs = missed;
+      for (const reply of ['none', 'failed', 'empty'] as const) {
+        const card = cardOf(await hero()); if (!card) throw new Error('No displayed card');
+        const before = (await words()).attempts[card.english] ?? 0; const cardBefore = await hero(); const linesBefore = await teacherLines(); const at = Date.now();
+        await speak({ kind: 'attempt', reply }, '');
+        // Well before the 10 s silence nudge, which would be the wrong answer to a child who did speak.
+        await until(`missed answer (${reply}) answered`, async () => await hero() !== cardBefore, 6000);
+        missed[reply] = Date.now() - at;
+        await quiet(`after missed answer (${reply})`);
+        const saved = ((await words()).attempts[card.english] ?? 0) - before;
+        if (saved !== 1) throw new Error(`A missed answer (${reply}) was recorded ${saved} times`);
+        if (await teacherLines() !== linesBefore + 1) throw new Error(`The teacher answered a missed answer (${reply}) ${await teacherLines() - linesBefore} times`);
+      }
+    }
     if (manualTurn) {
       // Experimental manual-turn scenario: a short echo must not cut the teacher off and is answered afterwards; sustained speech stops the teacher.
       const marks = async () => (await page.locator('.p2-message:not(.p2-me)').allTextContents()).filter((text) => /\s…$/.test(text)).length;

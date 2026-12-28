@@ -23,6 +23,8 @@ export class MockRealtimeCall implements RealtimeCall {
   /** Manual-turn mode (turn_detection null): no automatic VAD/responses; the app commits and creates responses. */
   private manual: boolean;
   private utterance: MockUtterance | undefined;
+  /** An utterance whose automatic reply was made to go missing; the app's own request answers it. */
+  private missed: MockUtterance | undefined;
   /** The last utterance given to speak(); the assessor judges it. Unlike `utterance` it is never consumed. */
   private heard: MockUtterance | undefined;
   private assessors = new Set<ReturnType<typeof setTimeout>>();
@@ -45,7 +47,8 @@ export class MockRealtimeCall implements RealtimeCall {
       this.assess(event.response.metadata);
     } else if (event.type === 'response.create') {
       const metadata = event.response?.metadata ?? null;
-      const heard = this.manual && metadata?.kind === 'commit' ? this.utterance ?? { kind: 'chat' as const } : undefined;
+      const heard = this.manual && metadata?.kind === 'commit' ? this.utterance ?? { kind: 'chat' as const } : metadata?.kind === 'answer' ? this.missed : undefined;
+      this.missed = undefined;
       this.utterance = undefined;
       this.respond(metadata, heard ? this.decide(heard) : undefined);
     }
@@ -82,7 +85,10 @@ export class MockRealtimeCall implements RealtimeCall {
       this.emit({ type: 'input_audio_buffer.speech_stopped', item_id: item });
       this.emit({ type: 'input_audio_buffer.committed', item_id: item });
       // Without auto-interrupt, a response already running makes the provider skip the auto response silently.
-      if (this.interruptResponse || !this.active) this.respond(null, this.decide(utterance));
+      const fault = utterance.kind === 'attempt' ? utterance.reply : undefined;
+      this.missed = fault ? utterance : undefined;
+      if (fault === 'failed' || fault === 'empty') this.respondSilently(fault);
+      else if (!fault && (this.interruptResponse || !this.active)) this.respond(null, this.decide(utterance));
     });
   }
   private decide(utterance: MockUtterance): { name: string; arguments: string } | undefined {
@@ -151,6 +157,14 @@ export class MockRealtimeCall implements RealtimeCall {
       this.emit({ type: 'response.done', response: { id, status: 'completed', metadata, usage, output } });
     });
     later(this.manual ? Math.max(this.step * 4, MockRealtimeCall.MANUAL_PLAY_MS) : this.step * 4, () => { if (this.playing === id) { this.playing = null; this.emit({ type: 'output_audio_buffer.stopped', response_id: id }); } });
+  }
+  /** An automatic reply the child never hears: it fails, or completes without any output. */
+  private respondSilently(fault: 'failed' | 'empty'): void {
+    const id = `mock_resp_${++this.responses}`;
+    const active = { id, metadata: null, timers: [] as ReturnType<typeof setTimeout>[] };
+    this.active = active;
+    active.timers.push(setTimeout(() => this.emit({ type: 'response.created', response: { id, status: 'in_progress', metadata: null } }), 0),
+      setTimeout(() => { this.active = null; this.emit({ type: 'response.done', response: { id, status: fault === 'failed' ? 'failed' : 'completed', metadata: null, usage, output: [] } }); }, this.step));
   }
   private cancel(): void {
     const active = this.active!; active.timers.forEach(clearTimeout); this.active = null;

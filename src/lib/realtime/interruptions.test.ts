@@ -6,6 +6,7 @@ import { sessionStore, type Session } from '@/lib/agent/session-store';
 import { getDb } from '@/lib/db';
 import * as queries from '@/lib/db/queries';
 import { buildReport } from '../../../scripts/lesson-report-data';
+import { ANSWER } from './answer-ledger';
 import { changePhase } from './teaching';
 import { MANUAL_TURN, NaturalConversation, SITTING, type ProviderMessage } from './conversation';
 
@@ -90,6 +91,27 @@ describe('interruption records, auto mode', () => {
     const followup = lastRequest(); expect(followup.kind).toBe('followup');
     created('r3', followup); audio('started', 'r3'); says('r3', '看，牛奶。'); done('r3'); audio('stopped', 'r3');
     expect((await interruptions()).events[0].answered).toBe('yes');
+  });
+  it.each(['missing', 'failed'])('counts the answer the app asked for itself when the reply was %s', async (reply) => {
+    speaks('r1'); interrupt('r1', 'i1'); childStops('i1');
+    if (reply === 'failed') { created('r2'); done('r2', 'failed'); }
+    expect((await interruptions()).events[0].answered).toBe('unknown');
+    vi.advanceTimersByTime(ANSWER.graceMs + 1);
+    const rescue = lastRequest(); expect(rescue.kind).toBe('answer');
+    created('r3', rescue); audio('started', 'r3'); says('r3', '对，苹果。');
+    expect((await interruptions()).events[0].answered).toBe('unknown');
+    done('r3'); audio('stopped', 'r3');
+    expect((await interruptions()).events).toMatchObject([{ teacherStopped: 'yes', answered: 'yes' }]);
+  });
+  it('does not take the late reply the app cancels for an interruption', async () => {
+    speaks('r1'); interrupt('r1', 'i1'); childStops('i1');
+    vi.advanceTimersByTime(ANSWER.graceMs + 1);
+    const rescue = lastRequest(); created('r2', rescue); audio('started', 'r2'); says('r2', '对，苹果。');
+    created('late'); expect(sent.at(-1)).toEqual({ type: 'response.cancel', response_id: 'late' });
+    done('late', 'cancelled', 'client_cancelled'); done('r2'); audio('stopped', 'r2');
+    const { events, unlinkedCancelled } = await interruptions();
+    expect(events).toMatchObject([{ trigger: 'speech_detected', teacherStopped: 'yes', answered: 'yes' }]);
+    expect(unlinkedCancelled).toEqual([]);
   });
   it('writes unknown for a stop with no known cause and does not guess an answer', async () => {
     speaks('r1'); audio('cleared', 'r1'); done('r1', 'cancelled');

@@ -3,7 +3,9 @@ import type { Session } from '@/lib/agent/session-store';
 import { assessorReportSchema, realtimeUsageSchema, showCardSchema, type PresentedTarget, type ProviderEvent } from '@/lib/realtime-protocol';
 import { MANUAL_TURN } from './manual-turn';
 import { createAppNotes } from './app-notes';
+import { LATE_REPLY_KIND } from './interruption-record';
 import { InterruptionLog, type Interruption } from './interruptions';
+import { ANSWER, AnswerLedger, type DropReason } from './answer-ledger';
 import { beginResponseUsage, changePhase, recordUsage, saveFeedback, saveResponse, showCard, submitAssessment, submitPick, type TeachingReceipt } from './teaching';
 
 const log = createLogger('realtime-conversation');
@@ -68,7 +70,7 @@ const ASSESS_TOOL = { type: 'function', name: 'record_assessment', description: 
     next_action: { type: 'string', enum: ['retry', 'review', 'advance', 'skip'], description: 'For a practice question the app follows it: advance when the whole sentence was said correctly, skip when the child is clearly stuck after several tries, otherwise retry. For a word card it is only a note (the tutor decides what comes next): retry = needs another try, review = revisit later, advance = ready to move on, skip = set aside; skip is never mastery.' },
   }, required: ['result', 'heard', 'evidence', 'mastered', 'next_action'], additionalProperties: false } };
 type BoundTarget = PresentedTarget & { soundQuizRevision?: number };
-type RequestKind = 'opening' | 'followup' | 'present-quiz' | 'repeat' | 'pick-feedback' | 'goodbye' | 'commit' | 'nudge';
+type RequestKind = 'opening' | 'followup' | 'present-quiz' | 'repeat' | 'pick-feedback' | 'goodbye' | 'commit' | 'nudge' | 'answer';
 interface AppRequest { id: string; kind: RequestKind; note?: string; parent?: string; quizId?: string; feedbackFor?: string; noTools?: boolean; commitTarget?: BoundTarget | null; interruptions?: Interruption[] }
 interface ResponseState { input: string | null; kind: string; transcript: string; feedbackFor?: string; replyMs?: number }
 const SURVIVES_SPEECH: RequestKind[] = ['present-quiz', 'goodbye'];
@@ -116,7 +118,11 @@ export class NaturalConversation {
   private inputs = new Map<string, { target: BoundTarget | null; receipt?: TeachingReceipt; reply?: string; tries?: number }>();
   // Assessor responses in flight, by request id. They are never in `active`: the teacher's turn-taking does not wait for them.
   private assessing = new Map<string, { input: string; at: number }>();
-  private lastInput: string | null = null;
+  // Which child utterance the teacher still has to answer. `answerTimer` runs while one is due and nothing is producing it;
+  // `stuckSpeech` bounds a speech start whose end is never reported (auto mode).
+  private ledger = new AnswerLedger();
+  private answerTimer: ReturnType<typeof setTimeout> | null = null;
+  private stuckSpeech: ReturnType<typeof setTimeout> | null = null;
   private responses = new Map<string, ResponseState>();
   private finished = new Set<string>();
   private active = new Set<string>();
@@ -201,6 +207,7 @@ export class NaturalConversation {
     this.inflight = null; this.queue = [];
     this.cuePending = false; this.updateCueTimer();
     this.dropManualTurn();
+    this.ledger.uncommitted(); this.dropAnswer('ended'); this.clearStuckSpeech();
     this.interruptions.close();
     if (this.hygiene) clearInterval(this.hygiene);
     this.hygiene = null;
@@ -227,7 +234,7 @@ export class NaturalConversation {
   }
   private silenceIdle(): boolean {
     return !this.manual && this.sitting.started && !this.sitting.ended && !this.farewell && !this.paused && !this.childSpeaking
-      && !this.cuePending && this.active.size === 0 && !this.inflight && this.queue.length === 0 && !this.playing && this.silence.nudges < this.silenceTiming.maxNudges;
+      && !this.cuePending && this.active.size === 0 && !this.inflight && this.queue.length === 0 && !this.ledger.waiting && !this.playing && this.silence.nudges < this.silenceTiming.maxNudges;
   }
   private silenceElapsed(): void {
     this.silence.timer = null;
@@ -272,7 +279,7 @@ export class NaturalConversation {
   private endSitting(by: 'tool' | 'deadline'): void {
     const sitting = this.sitting;
     sitting.ended = true; this.farewell = true; this.battlePending = false;
-    this.queue = []; this.dropManualTurn();
+    this.queue = []; this.dropManualTurn(); this.dropAnswer('ended');
     this.cuePending = false; this.updateCueTimer();
     if (this.manual) this.childSpeaking = false;
     this.armSitting();
@@ -298,9 +305,13 @@ export class NaturalConversation {
     if (target.kind === 'quiz' && !(phase === 'reinforcement' && this.quiz(target.id))) throw new Error('INVALID_TARGET');
     if (this.pendingCardId === target.id) this.pendingCardId = null;
     if (this.presented?.kind === target.kind && this.presented.id === target.id) return;
+    // An answer belongs to the card it was spoken at; a tool's follow-up is about the new card and stays due.
+    const moved = Boolean(this.presented) && this.ledger.debt?.kind === 'answer';
+    if (moved) this.dropAnswer('target-changed');
     this.presented = target;
     for (const rule of this.noteRules) rule.presented?.(target.id);
     this.syncState();
+    if (moved) { this.pump(); this.armSilence(); } // the dropped answer may have held back app speech
   }
   presentQuiz(quizId: string): void {
     const quiz = this.quiz(quizId);
@@ -315,6 +326,7 @@ export class NaturalConversation {
     if (this.session.currentPhase !== 'interactive' || this.presented?.kind !== 'card' || this.presented.id !== cardId) throw new Error('INVALID_INPUT_ASSOCIATION');
     const card = this.card(cardId)!;
     this.silence.nudges = 0;
+    this.dropAnswer('child-acted');
     this.enqueue({ kind: 'repeat', noTools: true, note: `[app] The child tapped "teach again" for ${card.english} / ${card.chinese}. Explain and demonstrate it again briefly. This is not an attempt.` });
   }
   pick(turnId: string, quizId: string, cardId: string): TeachingReceipt {
@@ -322,6 +334,7 @@ export class NaturalConversation {
     if (previous) return previous;
     this.silence.nudges = 0;
     if (this.presented?.kind !== 'quiz' || this.presented.id !== quizId) throw new Error('INVALID_INPUT_ASSOCIATION');
+    this.dropAnswer('child-acted');
     const receipt = submitPick(this.session, { id: turnId, targetId: quizId, kind: 'pick', picked: cardId });
     this.picks.set(turnId, receipt);
     this.commit(receipt);
@@ -330,6 +343,7 @@ export class NaturalConversation {
   }
   changePhase(to: Session['currentPhase']): TeachingReceipt {
     const receipt = changePhase(this.session, to);
+    this.dropAnswer('phase-changed');
     this.commit(receipt);
     this.syncState(); this.pump();
     return receipt;
@@ -340,6 +354,7 @@ export class NaturalConversation {
     this.updateCueTimer();
     this.armSitting();
     if (paused) {
+      this.dropAnswer('paused');
       // Question prompts and the goodbye wait for resume; chatty follow-ups are dropped.
       this.queue = this.queue.filter((request) => SURVIVES_SPEECH.includes(request.kind));
       if (this.active.size) this.port.send({ type: 'response.cancel' });
@@ -360,9 +375,13 @@ export class NaturalConversation {
         // Bind the input to what the browser had rendered at speech start, not to later server state.
         if (event.item_id && !this.inputs.has(event.item_id)) this.inputs.set(event.item_id, { target: this.boundTarget() });
         this.queue = this.queue.filter((request) => SURVIVES_SPEECH.includes(request.kind));
+        // The reply to this speech covers a follow-up that got lost; an unanswered utterance stays due in case this one never commits.
+        if (this.ledger.debt?.kind === 'followup') this.dropAnswer('child-acted');
+        if (!this.manual) this.armStuckSpeech();
         break;
       case 'input_audio_buffer.speech_stopped':
         this.childSpeaking = false;
+        if (!this.manual) { this.clearStuckSpeech(); if (!this.paused && !this.farewell) { this.ledger.stopped(); this.clearAnswerTimer(); } }
         if (!this.manual && this.speechProbe) {
           const probe = this.speechProbe; const now = Date.now(); this.speechProbe = null;
           const durationMs = typeof event.audio_end_ms === 'number' && typeof probe.startMs === 'number' ? event.audio_end_ms - probe.startMs : now - probe.at;
@@ -372,11 +391,12 @@ export class NaturalConversation {
         break;
       case 'input_audio_buffer.committed':
         if (this.manual) { this.committed(event); break; }
-        this.childSpeaking = false;
-        if (event.item_id) { if (!this.inputs.has(event.item_id)) this.inputs.set(event.item_id, { target: this.boundTarget() }); this.lastInput = event.item_id; this.assess(event.item_id); }
+        this.childSpeaking = false; this.clearStuckSpeech();
+        if (event.item_id) { if (!this.inputs.has(event.item_id)) this.inputs.set(event.item_id, { target: this.boundTarget() }); this.oweAnswer(event.item_id); this.assess(event.item_id); }
         break;
       case 'output_audio_buffer.started':
         this.teacherHasSpoken = true; this.playing = true; this.playingSince ??= Date.now();
+        this.ledger.settled(event.response_id);
         if (!this.manual && this.replySince !== null) {
           const replyMs = Math.max(0, Date.now() - this.replySince); this.replySince = null;
           log.info('reply wait', { sessionId: this.session.id, replyMs });
@@ -417,7 +437,9 @@ export class NaturalConversation {
         if (request && (event.error?.event_id === request.id || (request.kind === 'commit' && event.error?.event_id === `${request.id}_commit`))) {
           clearTimeout(this.inflight!.timer); this.inflight = null;
           // A VAD response won the race; the child's turn now owns the conversation. A failed manual commit is dropped.
-          if (code === 'CONVERSATION_ALREADY_HAS_ACTIVE_RESPONSE' && request.kind !== 'followup' && request.kind !== 'commit') this.queue.unshift(request);
+          if (code === 'CONVERSATION_ALREADY_HAS_ACTIVE_RESPONSE' && request.kind !== 'followup' && request.kind !== 'commit' && request.kind !== 'answer') this.queue.unshift(request);
+          else if (code === 'CONVERSATION_ALREADY_HAS_ACTIVE_RESPONSE' && request.kind === 'followup') this.dropAnswer('app-spoke');
+          else if (code === 'INSUFFICIENT_QUOTA') this.dropAnswer('no-quota');
         }
         break;
       }
@@ -443,11 +465,19 @@ export class NaturalConversation {
     const request = metadata?.kind as RequestKind | undefined;
     const parent = metadata?.parent ? this.responses.get(metadata.parent) : undefined;
     // A VAD-created response answers the latest committed input; app responses only inherit their parent's input.
-    const input = request ? request === 'followup' ? parent?.input ?? null : request === 'commit' ? this.lastInput : null : this.lastInput;
-    if (!request || request === 'commit') this.lastInput = null;
-    this.responses.set(response.id, { input, kind: request ?? 'speech', transcript: '', feedbackFor: metadata?.feedback_for });
+    let input: string | null = null; let late = false;
+    if (!request || request === 'commit' || request === 'answer') {
+      const claim = this.ledger.claimed(response.id, request === 'answer' ? 'rescue' : request ? 'app' : 'provider');
+      input = claim.input; late = claim.late;
+      if (late) {
+        log.warn('late reply cancelled', { sessionId: this.session.id });
+        this.port.send({ type: 'response.cancel', response_id: response.id });
+      }
+    } else if (request === 'followup') { input = parent?.input ?? null; this.ledger.followed(response.id); }
+    else if (this.ledger.debt?.kind === 'followup') this.dropAnswer('app-spoke');
+    this.responses.set(response.id, { input, kind: late ? LATE_REPLY_KIND : request ?? 'speech', transcript: '', feedbackFor: metadata?.feedback_for });
     this.active.add(response.id);
-    this.interruptions.responseCreated(response.id, input);
+    if (late) this.interruptions.responseDiscarded(response.id); else this.interruptions.responseCreated(response.id, input);
     beginResponseUsage(this.session);
   }
   private done(event: ProviderMessage): void {
@@ -475,6 +505,12 @@ export class NaturalConversation {
       answered.reply = state.transcript;
       if (answered.receipt) saveFeedback(this.session, state.input!, state.transcript);
     }
+    const quota = response.status === 'failed' && safeCode(response.status_details?.error?.code ?? response.status_details?.reason) === 'INSUFFICIENT_QUOTA';
+    if (quota) this.dropAnswer('no-quota');
+    const silentTools = response.status === 'completed' && (response.output ?? []).some((item) => item.type === 'function_call');
+    // Heard, or its tools decide below whether the teacher speaks next. Anything else left the child without a reply.
+    if (silentTools || (response.status === 'completed' && state?.transcript.trim())) this.ledger.settled(response.id);
+    else this.ledger.failed(response.id);
     if (response.status !== 'completed') {
       if (!this.manual) log.info('response ended early', { sessionId: this.session.id, status: response.status, reason: safeCode(response.status_details?.reason), kind: state?.kind ?? 'unknown', hadSpeech: Boolean(state?.transcript) });
       if (response.status === 'failed') log.warn('response failed', { sessionId: this.session.id, code: safeCode(response.status_details?.error?.code ?? response.status_details?.reason) });
@@ -495,7 +531,11 @@ export class NaturalConversation {
     this.toolStreak++;
     this.syncState();
     // end_sitting queued the goodbye, which is its follow-up: no extra tool follow-up response.
-    if (!this.childSpeaking && !this.pendingCommit && !suppressFollowup && !this.sitting.ended) this.queue.unshift({ id: this.requestId(), kind: 'followup', parent: response.id, noTools: onlyShownCards || this.toolStreak >= 3 });
+    if (!this.childSpeaking && !this.pendingCommit && !suppressFollowup && !this.sitting.ended) {
+      const noTools = onlyShownCards || this.toolStreak >= 3;
+      this.queue.unshift({ id: this.requestId(), kind: 'followup', parent: response.id, noTools });
+      this.ledger.chained(response.id, noTools, Date.now());
+    }
   }
 
   /**
@@ -639,7 +679,7 @@ export class NaturalConversation {
     if (receipt.progress.currentPhase !== 'interactive') { this.cuePending = false; this.updateCueTimer(); }
     this.port.publish(receipt);
     if (receipt.progress.currentPhase === 'done' && !this.farewell) {
-      this.farewell = true;
+      this.farewell = true; this.dropAnswer('ended');
       // Queued behind any tool follow-up; callers pump once their provider items are written.
       this.queue.push({ id: this.requestId(), kind: 'goodbye', noTools: true, note: '[app] The lesson is complete and saved. Say one short warm goodbye in Chinese.' });
     }
@@ -648,18 +688,73 @@ export class NaturalConversation {
   private requestId(): string { return `app_${(++this.requests).toString(36)}`; }
   private pump(): void {
     this.updateCueTimer();
+    this.sendNext();
+    this.armAnswer();
+  }
+  private sendNext(): void {
     if (this.paused || this.childSpeaking || this.active.size || this.inflight) return;
     // A finished child turn goes before queued app speech, once the teacher's audio has drained (or the fallback fired).
     if (this.manual && this.pendingCommit) { if (!this.playing || this.pendingCommit.forced) this.startCommit(); return; }
-    if (!this.queue.length || this.cuePending) return;
+    // The provider's own reply to the child is on its way (or gets rescued): app speech must not take its place.
+    if (!this.queue.length || this.cuePending || (this.ledger.blocksAppSpeech && !this.farewell)) return;
     const request = this.queue.shift()!;
     if (request.note) this.port.send({ type: 'conversation.item.create', item: { type: 'message', role: 'system', content: [{ type: 'input_text', text: request.note }] } });
     this.inflight = { request, timer: this.inflightTimer(request) };
     this.createResponse(request);
   }
+
+  private oweAnswer(item: string): void {
+    this.ledger.committed(item, !this.paused && !this.farewell && !this.sitting.ended, Date.now());
+    this.clearAnswerTimer();
+  }
+  private dropAnswer(reason: DropReason): void {
+    const debt = this.ledger.drop();
+    this.clearAnswerTimer();
+    // A debt whose reply is already being spoken or generated is the normal case, not a missed answer.
+    if (debt && (!debt.response || debt.failed) && debt.kind === 'answer') log.info('answer dropped', { sessionId: this.session.id, kind: debt.kind, reason, waitedMs: Date.now() - debt.since });
+  }
+  private clearAnswerTimer(): void { if (this.answerTimer) clearTimeout(this.answerTimer); this.answerTimer = null; }
+  private answerIdle(): boolean {
+    return this.ledger.waiting && !this.paused && !this.childSpeaking && !this.cuePending && !this.active.size && !this.inflight && !this.pendingCommit
+      && !this.queue.some((request) => request.kind === 'followup');
+  }
+  /** Runs the grace period while a reply is due and nothing is producing it; any activity cancels it, a running one is left alone. */
+  private armAnswer(): void {
+    if (!this.answerIdle()) { this.clearAnswerTimer(); return; }
+    if (this.answerTimer) return;
+    this.answerTimer = setTimeout(() => this.answerElapsed(), ANSWER.graceMs);
+    this.answerTimer.unref?.();
+  }
+  /** No reply came: ask for it once. The provider may still answer first; then this request is refused and dropped. */
+  private answerElapsed(): void {
+    this.answerTimer = null;
+    if (!this.answerIdle()) return;
+    if (this.ledger.uncommitted()) log.warn('speech end without commit', { sessionId: this.session.id });
+    else {
+      const debt = this.ledger.rescue();
+      if (!debt) this.dropAnswer('gave-up');
+      else {
+        log.info('answer rescued', { sessionId: this.session.id, kind: debt.kind, reason: debt.failed ? 'failed' : 'no-response', waitedMs: Date.now() - debt.since });
+        const request: AppRequest = debt.kind === 'followup' ? { id: this.requestId(), kind: 'followup', parent: debt.parent, noTools: debt.noTools } : { id: this.requestId(), kind: 'answer' };
+        this.inflight = { request, timer: this.inflightTimer(request) };
+        this.createResponse(request);
+      }
+    }
+    this.pump(); this.armSilence();
+  }
+  private armStuckSpeech(): void {
+    this.clearStuckSpeech();
+    this.stuckSpeech = setTimeout(() => {
+      this.stuckSpeech = null; this.childSpeaking = false;
+      log.warn('speech end never reported', { sessionId: this.session.id });
+      this.pump(); this.armSilence();
+    }, ANSWER.stuckSpeechMs);
+    this.stuckSpeech.unref?.();
+  }
+  private clearStuckSpeech(): void { if (this.stuckSpeech) clearTimeout(this.stuckSpeech); this.stuckSpeech = null; }
   /** A request that never produced response.created must not block later app requests forever. */
   private inflightTimer(request: AppRequest): ReturnType<typeof setTimeout> {
-    const timer = setTimeout(() => { if (this.inflight?.request === request) { this.inflight = null; this.pump(); } }, 10_000);
+    const timer = setTimeout(() => { if (this.inflight?.request === request) { this.inflight = null; this.pump(); this.armSilence(); } }, 10_000);
     timer.unref?.();
     return timer;
   }
@@ -783,7 +878,7 @@ export class NaturalConversation {
     if (!inflight?.awaitingCommit || !event.item_id) { log.debug('unexpected committed', { sessionId: this.session.id }); return; }
     inflight.awaitingCommit = false;
     this.inputs.set(event.item_id, { target: inflight.request.commitTarget ?? null });
-    this.lastInput = event.item_id;
+    this.oweAnswer(event.item_id);
     this.interruptions.committed(inflight.request.interruptions, event.item_id);
     this.assess(event.item_id);
     this.createResponse(inflight.request);

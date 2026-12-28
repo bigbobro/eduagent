@@ -5,7 +5,7 @@
 // never the live file.
 import path from 'path';
 import { summarizeRealtimeUsage } from '../src/lib/realtime/usage';
-import { INTERRUPTION_KIND, INTERRUPTION_LOG_KIND, type ChildAnswered, type InterruptionRecord, type InterruptionTrigger, type TeacherStopped } from '../src/lib/realtime/interruption-record';
+import { INTERRUPTION_KIND, INTERRUPTION_LOG_KIND, LATE_REPLY_KIND, type ChildAnswered, type InterruptionRecord, type InterruptionTrigger, type TeacherStopped } from '../src/lib/realtime/interruption-record';
 import fs from 'fs';
 import type { Database } from '../src/lib/db/sqlite';
 import { getCourseById } from '../src/data/courses';
@@ -432,7 +432,7 @@ function buildInterruptions(rows: RawResponse[]): InterruptionReport {
   });
   const count = <K extends string>(labels: Record<K, string>, pick: (event: (typeof events)[number]) => K) => Object.fromEntries(Object.keys(labels).map((key) => [key, events.filter((event) => pick(event) === key).length])) as Record<K, number>;
   const summary = { total: events.length, trigger: count(TRIGGER_LABEL, (e) => e.trigger), teacherStopped: count(STOPPED_LABEL, (e) => e.teacherStopped), answered: count(ANSWERED_LABEL, (e) => e.answered) };
-  const unlinkedCancelled = responses.flatMap((row, i) => row.kind !== 'assess' && row.status === 'cancelled' && !linked.has(i + 1) ? [i + 1] : []);
+  const unlinkedCancelled = responses.flatMap((row, i) => row.kind !== 'assess' && row.kind !== LATE_REPLY_KIND && row.status === 'cancelled' && !linked.has(i + 1) ? [i + 1] : []);
   const seen = new Set(events.map((event) => event.n));
   const last = Math.max(rows.filter((row) => row.kind === INTERRUPTION_KIND).length, ...events.map((event) => event.n));
   const missing = Array.from({ length: last }, (_, i) => i + 1).filter((n) => !seen.has(n));
