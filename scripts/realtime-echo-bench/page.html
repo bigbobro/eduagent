@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>回声测试</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #fff6ee; color: #3a2a20; font: 20px/1.6 -apple-system, "PingFang SC", sans-serif; }
+  main { width: min(720px, 88vw); padding: 32px 0; text-align: center; }
+  #step { color: #7a6455; font-size: 16px; }
+  h1 { font-size: 34px; line-height: 1.3; margin: 12px 0; }
+  #text { white-space: pre-line; margin: 0 auto; }
+  #big { min-height: 1.4em; font-size: 72px; line-height: 1.4; font-weight: 700; font-variant-numeric: tabular-nums; }
+  #big.speak { color: #b4430f; }
+  button { margin: 24px 8px 0; padding: 12px 28px; border: 0; border-radius: 12px; background: #b4430f; color: #fff; font: inherit; cursor: pointer; }
+  button.second { background: #ecdccd; color: #3a2a20; }
+  button:focus-visible { outline: 3px solid #3a2a20; outline-offset: 3px; }
+  main.pass h1 { color: #1f7a3f; }
+  main.fail h1, main.invalid h1 { color: #b3261e; }
+</style>
+<main>
+  <div id="step"></div>
+  <h1 id="title" aria-live="polite">正在准备…</h1>
+  <p id="text"></p>
+  <div id="big"></div>
+  <div id="buttons"></div>
+</main>
+<script type="module" src="/page.js"></script>
+</html>

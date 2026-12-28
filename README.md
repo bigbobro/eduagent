@@ -128,6 +128,19 @@ pnpm exec tsx scripts/realtime-browser-smoke.ts --mock --full --base http://loca
 
 原有课堂报告写到 `docs/lesson-reports/`，Realtime 证据目录由脚本打印，可用 `--out` 指定空目录。按 Ctrl+C 停止课堂服务。需要诊断时，在第一终端执行 `DATABASE_PATH="$work/lesson.db" pnpm exec tsx scripts/lesson-report-data.ts` 只读查看最近一课，也可追加课次 ID。报告含课堂内容，仅在本地使用。CI 运行安装、类型检查、lint、单测和构建，浏览器与桌面检查需单独运行。独立[协议实验](docs/realtime-prototype.md)与课堂冒烟分开。真实服务验证需要另行配置并确认费用。课堂 mock 不覆盖原有课堂的设置连接探测或独立供应商脚本，离线检查时不要调用这些入口。
 
+#### 外放回声测试
+
+检查外放时老师的声音会不会被本地 VAD 当成孩子。仅支持 macOS，用真实麦克风和音箱，不连外部服务，不录音。请用平时上课的音量、座位和麦克风。页面会逐步提示，中途调音量或换设备，这次就不算。
+
+JSON 只含计数、时长、设备类型和设备设置，不含设备名。结果文件放在仓库外或已被 git 忽略的目录，不要提交。文件已存在时会拒绝运行。
+
+```sh
+pnpm exec tsx scripts/realtime-echo-bench.ts --out ~/Desktop/echo-electron.json                 # Electron
+pnpm exec tsx scripts/realtime-echo-bench.ts --browser chrome --out ~/Desktop/echo-chrome.json  # Chrome 对照
+```
+
+加 `--fake silence|speech|child` 可用假麦克风自检，不打开真实麦克风，也不出声。分别对应一直安静、一直有人说话（应不过关）和先安静后跟读（应过关）。`--quiet-seconds 15` 可缩短自检的安静段。首次使用会下载 Electron。成人或合成声音的结果不能代表孩子。
+
 ### 架构概览
 
 ```text
