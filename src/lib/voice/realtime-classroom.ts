@@ -6,12 +6,15 @@ import type { Course, PhaseName } from '@/types/course';
 import type { ResumeInfo } from '@/lib/lesson-protocol';
 import { parseResumeInfo, invalidProgressMessage } from '@/lib/lesson-protocol';
 import { MANUAL_TURN } from '@/lib/realtime/manual-turn';
-import type { ManualTurnVad } from './manual-turn-vad';
-import { parseRealtimeEvent, receiptSchema, type PresentedTarget, type ProviderEvent, type RealtimeEvent } from '@/lib/realtime-protocol';
+import type { LocalSpeech } from './local-speech';
+import { parseRealtimeEvent, receiptSchema, type PresentedTarget, type ProviderEvent, type RealtimeEvent, type UnheardSpeech } from '@/lib/realtime-protocol';
 
 type Receipt = Extract<RealtimeEvent, { type: 'receipt' }>['receipt'];
 /** The mic reopens this long after the teacher went idle, to let the loudspeaker tail (Bluetooth latency, room echo) die out. */
 const SPEAKER_RELEASE_MS = 500;
+/** How long the mic may stay open under the teacher for a child who is still talking. Longer lets the teacher's echo reach the
+ *  provider, which would answer itself. Starting value, not measured on real lessons yet. */
+export const CHILD_FINISH_MS = 5000;
 interface Waiter { match: (metadata: Record<string, string>) => boolean; responseId?: string; resolve: () => void }
 interface Run {
   abort: AbortController; learnerId: string; sessionId: string | null; transport: 'webrtc' | 'mock';
@@ -24,7 +27,11 @@ interface Run {
   // Speaker mode: the mic track is gated while the teacher generates or plays (see syncMic).
   speaker: boolean; micHold: boolean; micRelease: ReturnType<typeof setTimeout> | null;
   // Manual-turn mode only: the local VAD, the ordered speech-signal chain and the pause window after `end`.
-  vad: ManualTurnVad | null; signals: Promise<unknown>; silence: ReturnType<typeof setTimeout> | null;
+  vad: LocalSpeech | null; signals: Promise<unknown>; silence: ReturnType<typeof setTimeout> | null;
+  // Mic left open under the teacher for the utterance in progress: a running timer, then `over` until that utterance ends.
+  micGrace: ReturnType<typeof setTimeout> | 'over' | null;
+  // Speaker mode, automatic turns: local detection on a copy of the mic track, to count speech the closed mic missed.
+  shadow: { tracks: MediaStreamTrack[]; vad: LocalSpeech | null } | null; teacherIdleAt: number | null;
   // Word-card sound: `sound` waits for the teacher to be idle, `soundPlaying` while it plays; `cue` = either (gates the mic, see syncMic).
   sound: { cardId: string; url: string } | null; soundPlaying: boolean; cue: boolean;
   // The card whose English a sound quiz hides, until a correct answer or an ordinary show_card of it.
@@ -58,7 +65,7 @@ export class RealtimeClassroom implements Classroom {
     const previous = this.endLesson();
     const run: Run = { abort: new AbortController(), learnerId, sessionId: null, transport: 'webrtc', state: 'greeting', phase: 'intro', cardId: '', revision: -1, resumeShown: false,
       stream: null, pc: null, channel: null, audio: null, paused: false, childSpeaking: false, playing: false, waitingReply: null,
-      active: new Set(), done: new Set(), transcripts: new Map(), waiters: new Set(), presented: '', failed: null, pick: null, finishing: false, speaker: options?.speaker === true, micHold: false, micRelease: null, vad: null, signals: Promise.resolve(), silence: null,
+      active: new Set(), done: new Set(), transcripts: new Map(), waiters: new Set(), presented: '', failed: null, pick: null, finishing: false, speaker: options?.speaker === true, micHold: false, micRelease: null, vad: null, signals: Promise.resolve(), silence: null, micGrace: null, shadow: null, teacherIdleAt: null,
       sound: null, soundPlaying: false, cue: false, hiddenCardId: '' };
     this.run = run; this.resume = null;
     this.emit('state', 'greeting'); this.emit('intro-busy-change', true);
@@ -91,6 +98,7 @@ export class RealtimeClassroom implements Classroom {
       if (!this.current(run)) return false;
       void this.listen(run, reader);
       if (body.turnMode === 'manual') await this.startVad(run);
+      else if (run.speaker) void this.startShadow(run);
       if (!this.current(run)) return false;
       run.failed = null; this.state(run, this.derive(run)); this.emit('intro-busy-change', false);
       return true;
@@ -111,8 +119,8 @@ export class RealtimeClassroom implements Classroom {
   /** Manual-turn mode: the app decides turns, so the local VAD on the lesson's single mic stream sends speech start/end. */
   private async startVad(run: Run): Promise<void> {
     if (!run.stream) throw new Error('MICROPHONE_UNAVAILABLE');
-    const { startManualTurnVad } = await import('./manual-turn-vad');
-    const vad = await startManualTurnVad(run.stream, {
+    const { startLocalSpeech } = await import('./local-speech');
+    const vad = await startLocalSpeech(run.stream, {
       onStart: () => {
         if (!this.current(run) || run.paused || run.finishing) return;
         if (run.silence) { clearTimeout(run.silence); run.silence = null; }
@@ -120,15 +128,55 @@ export class RealtimeClassroom implements Classroom {
         run.childSpeaking = true; this.state(run, this.derive(run));
         this.signal(run, { phase: 'start' });
       },
-      onEnd: (voicedMs) => {
+      onEnd: ({ sinceStartMs }) => {
         if (!this.current(run) || run.paused || run.finishing || !run.childSpeaking) return;
-        this.signal(run, { phase: 'end', voicedMs: Math.round(voicedMs) });
+        this.signal(run, { phase: 'end', voicedMs: Math.round(sinceStartMs) });
         // The server waits commitAfterSilenceMs before committing; until then the child may continue the same turn.
-        run.silence = setTimeout(() => { run.silence = null; this.speechStopped(run); this.state(run, this.derive(run)); }, MANUAL_TURN.commitAfterSilenceMs);
+        run.silence = setTimeout(() => { run.silence = null; this.speechStopped(run); this.playSound(run); this.syncMic(run); this.state(run, this.derive(run)); }, MANUAL_TURN.commitAfterSilenceMs);
       },
     }).catch((error) => { console.error('[realtime] manual-turn VAD failed to start', error); throw new Error('REALTIME_FAILED'); });
     if (!this.current(run)) { vad.destroy(); return; }
     run.vad = vad;
+  }
+  /** Reports speech that began while the mic was closed. It may be the teacher's echo: a count for the lesson log, never a turn. */
+  private async startShadow(run: Run): Promise<void> {
+    let shadow: Run['shadow'] = null;
+    try {
+      // A copy keeps its own `enabled`, so it still hears the room while the lesson's track is closed.
+      shadow = { tracks: run.stream!.getAudioTracks().map((track) => track.clone()), vad: null };
+      shadow.tracks.forEach((track) => { track.enabled = !run.paused; });
+      run.shadow = shadow;
+      const { startLocalSpeech } = await import('./local-speech');
+      if (run.shadow !== shadow) return;
+      let missed: Pick<UnheardSpeech, 'reason' | 'sinceTeacherMs'> | null = null;
+      const vad = await startLocalSpeech(new MediaStream(shadow.tracks), {
+        // Judged at the first voiced frame: by the time the detector is sure, the mic may have reopened.
+        onOnset: () => {
+          missed = null;
+          if (!this.current(run) || run.paused || run.finishing || !run.micHold) return;
+          const teacher = run.active.size > 0 || run.playing;
+          missed = { reason: run.cue ? 'card-sound' : teacher ? 'teacher' : 'release', sinceTeacherMs: teacher || run.teacherIdleAt === null ? null : Math.round(performance.now() - run.teacherIdleAt) };
+        },
+        onStart: () => {},
+        onEnd: ({ voicedMs }) => {
+          const speech = missed; missed = null;
+          if (!speech || !this.current(run) || run.paused || run.finishing) return;
+          const report: UnheardSpeech = { ...speech, voicedMs: Math.round(voicedMs), reopened: !run.micHold };
+          void this.post(run, this.owned(run, { action: 'overlap', outcome: 'unheard', ...report })).catch(() => {});
+        },
+      });
+      if (run.shadow !== shadow) { vad.destroy(); return; }
+      shadow.vad = vad;
+      if (run.paused) vad.pause();
+    } catch (error) {
+      console.error('[realtime] local speech detection unavailable, lesson continues without it', error);
+      shadow?.tracks.forEach((track) => track.stop());
+      if (run.shadow === shadow) run.shadow = null;
+    }
+  }
+  private stopShadow(run: Run): void {
+    const shadow = run.shadow; run.shadow = null;
+    shadow?.vad?.destroy(); shadow?.tracks.forEach((track) => track.stop());
   }
   /** Speech signals reach the server in order, one request at a time. Failures only cost this turn. */
   private signal(run: Run, body: { phase: 'start' | 'end'; voicedMs?: number }): void {
@@ -138,6 +186,7 @@ export class RealtimeClassroom implements Classroom {
   private release(run: Run): void {
     if (run.silence) clearTimeout(run.silence);
     run.silence = null; run.vad?.destroy(); run.vad = null;
+    this.stopShadow(run); this.endMicGrace(run);
     if (run.micRelease) { clearTimeout(run.micRelease); run.micRelease = null; }
     if (run.waitingReply) clearTimeout(run.waitingReply);
     run.waiters.forEach((waiter) => waiter.resolve()); run.waiters.clear();
@@ -259,8 +308,11 @@ export class RealtimeClassroom implements Classroom {
   }
   private provider(run: Run, event: ProviderEvent): void {
     const id = event.response?.id ?? event.response_id ?? '';
+    const teacherWasBusy = run.active.size > 0 || run.playing;
     switch (event.type) {
-      case 'input_audio_buffer.speech_started': run.childSpeaking = true; break;
+      case 'input_audio_buffer.speech_started':
+        run.childSpeaking = true; this.endMicGrace(run);
+        break;
       case 'input_audio_buffer.speech_stopped': this.speechStopped(run); break;
       case 'response.created': {
         run.active.add(id);
@@ -293,6 +345,8 @@ export class RealtimeClassroom implements Classroom {
         if (event.response?.status !== 'completed') this.settle(run, (responseId) => responseId === id);
         break;
     }
+    if (run.active.size > 0 || run.playing) run.teacherIdleAt = null;
+    else if (teacherWasBusy) run.teacherIdleAt = performance.now();
     this.playSound(run);
     this.syncMic(run);
     this.state(run, this.derive(run));
@@ -329,7 +383,7 @@ export class RealtimeClassroom implements Classroom {
     const sound = run.sound;
     if (!sound || run.soundPlaying || !this.current(run)) return;
     if (run.finishing) { this.dropSound(run); this.syncMic(run); return; }
-    if (run.paused || run.active.size > 0 || run.playing) return;
+    if (run.paused || run.active.size > 0 || run.playing || run.childSpeaking) return; // never over the child: playing closes the mic
     run.sound = null; run.soundPlaying = true;
     this.emit('sound-cue', { cardId: sound.cardId, status: 'playing' });
     void this.sounds.play(sound.url).catch(() => {}).then(() => {
@@ -341,10 +395,19 @@ export class RealtimeClassroom implements Classroom {
   }
   /** The only place that sets the mic track's `enabled` during a run. In speaker mode the mic stays closed while the teacher
    *  generates or plays; in every mode it stays closed while a word-card sound waits or plays. It reopens SPEAKER_RELEASE_MS
-   *  after the last of these ended. */
+   *  after the last of these ended. An utterance the provider is already hearing may finish first, for CHILD_FINISH_MS at
+   *  most: closing at once would cut the answer short. */
   private syncMic(run: Run): void {
     const busy = run.cue || (run.speaker && (run.active.size > 0 || run.playing));
-    if (busy) {
+    if (busy && run.childSpeaking && !run.micHold && !run.soundPlaying && !run.paused && !run.finishing && run.micGrace !== 'over') {
+      // speech_stopped comes back here; the timer covers an end that is late or never reported
+      run.micGrace ??= setTimeout(() => {
+        run.micGrace = 'over';
+        this.syncMic(run); this.playSound(run); this.syncMic(run); this.state(run, this.derive(run));
+      }, CHILD_FINISH_MS);
+    } else if (busy) {
+      // The provider hears nothing from here on. (Manual turns: the local detector still reports the end itself.)
+      if (run.micGrace === 'over' && !run.vad) run.childSpeaking = false;
       if (run.micRelease) { clearTimeout(run.micRelease); run.micRelease = null; }
       run.micHold = true;
     } else if (run.micHold && !run.micRelease) {
@@ -358,10 +421,11 @@ export class RealtimeClassroom implements Classroom {
   }
   /** The child stopped talking: `thinking` until the reply starts (or 8 s pass). */
   private speechStopped(run: Run): void {
-    run.childSpeaking = false;
+    run.childSpeaking = false; this.endMicGrace(run);
     this.stopWaiting(run);
     run.waitingReply = setTimeout(() => { run.waitingReply = null; this.state(run, this.derive(run)); }, 8000);
   }
+  private endMicGrace(run: Run): void { if (run.micGrace !== null && run.micGrace !== 'over') clearTimeout(run.micGrace); run.micGrace = null; }
   private settle(run: Run, matches: (responseId: string) => boolean): void {
     run.waiters.forEach((waiter) => { if (waiter.responseId && matches(waiter.responseId)) { run.waiters.delete(waiter); waiter.resolve(); } });
   }
@@ -387,7 +451,7 @@ export class RealtimeClassroom implements Classroom {
     run.finishing = true;
     this.syncMic(run);
     if (run.silence) { clearTimeout(run.silence); run.silence = null; }
-    run.vad?.destroy(); run.vad = null;
+    run.vad?.destroy(); run.vad = null; this.stopShadow(run);
     await this.waitFor(run, (metadata) => metadata.kind === 'goodbye', 20000).promise;
     if (this.current(run)) await this.endLesson();
   }
@@ -421,7 +485,8 @@ export class RealtimeClassroom implements Classroom {
     run.paused = paused;
     this.syncMic(run);
     if (run.silence) { clearTimeout(run.silence); run.silence = null; }
-    if (paused) { run.childSpeaking = false; run.vad?.pause(); } else run.vad?.resume();
+    run.shadow?.tracks.forEach((track) => { track.enabled = !paused; });
+    if (paused) { run.childSpeaking = false; this.endMicGrace(run); run.vad?.pause(); run.shadow?.vad?.pause(); } else { run.vad?.resume(); run.shadow?.vad?.resume(); }
     if (paused && run.channel?.readyState === 'open') run.channel.send(JSON.stringify({ type: 'output_audio_buffer.clear' }));
     if (!paused) { this.playSound(run); this.syncMic(run); }
     this.state(run, this.derive(run));

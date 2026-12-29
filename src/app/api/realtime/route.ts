@@ -21,7 +21,7 @@ export async function POST(req: Request) {
   const parsed = realtimeRequestSchema.safeParse(input);
   if (!parsed.success) return NextResponse.json({ code: 'INVALID_REQUEST' }, { status: 400 });
   const body = parsed.data;
-  if (body.action !== 'presented') log.info('request', { action: body.action });
+  if (body.action !== 'presented' && body.action !== 'overlap') log.info('request', { action: body.action });
   ensureDatabaseInitialized();
   try {
     if (body.action === 'start') {
@@ -45,6 +45,7 @@ export async function POST(req: Request) {
       case 'repeat': classroom.repeat(body.cardId); return NextResponse.json({ ok: true });
       case 'pause': classroom.pause(body.paused); return NextResponse.json({ ok: true });
       case 'speech': classroom.speech(body.phase, body.voicedMs); return NextResponse.json({ ok: true });
+      case 'overlap': classroom.unheard(body); return NextResponse.json({ ok: true });
       case 'pick': return NextResponse.json({ receipt: classroom.pick(body.turnId, body.quizId, body.cardId) });
       case 'phase': return NextResponse.json({ receipt: classroom.phase(body.to) });
       case 'mock-speech':

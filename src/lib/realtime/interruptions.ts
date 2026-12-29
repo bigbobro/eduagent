@@ -32,6 +32,8 @@ export class InterruptionLog {
   private live = new Map<string, boolean>();
   private spoke = new Set<string>();
   private rows = new Map<string, number | null>();
+  /** Replies the app cancelled because they came too late: stopping them is not an interruption. */
+  private discarded = new Set<string>();
   private playing = false;
   /** Auto mode: the child speech in progress and the interruption it opened. */
   private speech: { item: string | null; startMs?: number; at: number; event: Interruption | null } | null = null;
@@ -66,7 +68,7 @@ export class InterruptionLog {
       case 'output_audio_buffer.started': this.audioStarted(event.response_id); break;
       case 'output_audio_buffer.stopped': this.audioEnded(false); break;
       case 'output_audio_buffer.cleared': this.audioEnded(true); break;
-      case 'response.done': if (event.response) this.responseDone(event.response.id, event.response.status, event.response.status_details?.reason); break;
+      case 'response.done': if (event.response && !this.discarded.has(event.response.id)) this.responseDone(event.response.id, event.response.status, event.response.status_details?.reason); break;
     }
   }
   /** `input` is the child speech this response answers, as the conversation bound it. */
@@ -75,7 +77,10 @@ export class InterruptionLog {
     this.live.set(id, false);
     // Created while the child is still talking: the same speech is what cuts it off.
     this.speech?.event?.ids.add(id);
-    if (!input) return;
+    if (input) this.responseBound(id, input);
+  }
+  /** Which child speech a response answers, once known: a reply can be created before the commit of the speech is reported. */
+  responseBound(id: string, input: string): void {
     for (const event of this.events) {
       if (event.answerSettled || !event.input) continue;
       if (event.input === input) event.replies.add(id);
@@ -83,6 +88,8 @@ export class InterruptionLog {
       else if (!event.replyHeard && this.inputs.indexOf(event.input) >= 0 && this.inputs.indexOf(input) > this.inputs.indexOf(event.input)) this.answer(event, 'unknown', 'child_spoke_again');
     }
   }
+  /** Instead of `responseCreated`: a late answer the app cancels at once. */
+  responseDiscarded(id: string): void { this.discarded.add(id); }
   responseSaved(id: string, rowId: number | null): void {
     this.rows.set(id, rowId);
     for (const event of this.events) if (event.ids.has(id)) this.save(event);
@@ -170,7 +177,7 @@ export class InterruptionLog {
   private audioStarted(id: string | undefined): void {
     this.playing = true;
     if (!id) return;
-    if (!this.live.has(id)) this.live.set(id, true); // generation finished before its audio began
+    if (!this.live.has(id) && !this.discarded.has(id)) this.live.set(id, true); // generation finished before its audio began
     for (const event of this.events) if (event.ids.has(id) && event.record.teacherStopped === 'unknown') event.playing = true;
     this.replyAudible(id);
   }

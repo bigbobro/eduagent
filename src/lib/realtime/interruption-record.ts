@@ -4,6 +4,8 @@ import type { PresentedTarget } from '@/lib/realtime-protocol';
 /** Rows of these kinds in `realtime_responses` are bookkeeping, not provider responses. The log row marks a call that records interruptions, so "none" differs from "not recorded". */
 export const INTERRUPTION_KIND = 'interruption';
 export const INTERRUPTION_LOG_KIND = 'interruption_log';
+/** A reply that came too late: the app had already answered the child itself, or no longer wanted the answer it had asked for. The app cancels it; nobody interrupted it. */
+export const LATE_REPLY_KIND = 'late-reply';
 
 export type InterruptionTrigger = 'speech_detected' | 'pause' | 'unknown';
 export type TeacherStopped = 'yes' | 'no' | 'unknown';

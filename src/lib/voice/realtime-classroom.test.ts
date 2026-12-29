@@ -1,15 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { foodCourse } from '@/data/courses/food';
 import { instrumentsCourse } from '@/data/courses/instruments';
-import { RealtimeClassroom, type CardSounds } from './realtime-classroom';
+import { CHILD_FINISH_MS, RealtimeClassroom, type CardSounds } from './realtime-classroom';
 import type { SoundCue } from './classroom';
+import { startLocalSpeech, type LocalSpeechHandlers } from './local-speech';
+
+let local: LocalSpeechHandlers; const localControl = { pause: vi.fn(), resume: vi.fn(), destroy: vi.fn() };
+vi.mock('./local-speech', () => ({ startLocalSpeech: vi.fn() }));
 
 const receipt = (revision: number, phase = 'interactive', cardId = 'apple', extra: object = {}) => ({ ok: true, cardId, revision, progress: { clearedCardIds: [], totalAttempts: 0, currentPhase: phase }, ...extra });
-let push: (event: object) => void; let finish: () => void; let transport: 'mock' | 'webrtc';
+let push: (event: object) => void; let finish: () => void; let transport: 'mock' | 'webrtc'; let turnMode: 'auto' | 'manual';
 const bodies: Array<Record<string, any>> = []; const tracks: Array<{ stop: ReturnType<typeof vi.fn>; enabled: boolean; kind: string }> = [];
 const fetchMock = vi.fn(async (_url: string, options: RequestInit) => {
   const body = JSON.parse(options.body as string); bodies.push({ ...body, keepalive: options.keepalive });
-  if (body.action === 'start') return new Response(JSON.stringify({ sessionId: 'session-1', resume: null, receipt: receipt(0, 'intro'), transport }));
+  if (body.action === 'start') return new Response(JSON.stringify({ sessionId: 'session-1', resume: null, receipt: receipt(0, 'intro'), transport, turnMode }));
   if (body.action === 'connect') {
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({ start(controller) {
@@ -34,13 +38,18 @@ class FakePeer {
   async setRemoteDescription(description: unknown) { this.remote = description; }
   close() { this.closed = true; }
 }
+const clones: Array<{ stop: ReturnType<typeof vi.fn>; enabled: boolean }> = [];
 beforeEach(() => {
-  transport = 'mock'; bodies.length = 0; tracks.length = 0; peers.length = 0; fetchMock.mockClear();
+  clones.length = 0; vi.stubGlobal('MediaStream', class { constructor(public tracks: unknown[]) {} });
+  vi.mocked(startLocalSpeech).mockReset().mockImplementation(async (_stream, handlers) => { local = handlers; return localControl; });
+  Object.values(localControl).forEach((fn) => fn.mockClear());
+  transport = 'mock'; turnMode = 'auto'; bodies.length = 0; tracks.length = 0; peers.length = 0; fetchMock.mockClear();
   vi.stubGlobal('fetch', fetchMock);
   vi.stubGlobal('RTCPeerConnection', FakePeer);
   vi.stubGlobal('Audio', class { autoplay = false; srcObject: unknown = null; pause = vi.fn(); });
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn(async () => {
-    const track = { stop: vi.fn(), enabled: true, kind: 'audio' }; tracks.push(track);
+    const clone = { stop: vi.fn(), enabled: true, kind: 'audio' };
+    const track = { stop: vi.fn(), enabled: true, kind: 'audio', clone: () => { clones.push(clone); return clone; } }; tracks.push(track);
     return { getTracks: () => [track], getAudioTracks: () => [track] };
   }) } });
 });
@@ -140,6 +149,95 @@ describe('natural Realtime classroom', () => {
       await vi.waitFor(() => expect(classroom.getState()).toBe('speaking'));
       expect(tracks[0].enabled).toBe(true);
       await classroom.endLesson();
+    });
+  });
+  describe('child speech and the closed microphone', () => {
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const start = async (speaker = true) => { const classroom = new RealtimeClassroom(foodCourse); expect(await classroom.startLesson('child', { speaker })).toBe(true); return classroom; };
+    const unheard = () => bodies.filter((b) => b.action === 'overlap');
+    const teacher = (id: string) => { provider({ type: 'response.created', response: { id, metadata: null } }); provider({ type: 'output_audio_buffer.started', response_id: id }); provider({ type: 'response.done', response: { id, status: 'completed' } }); };
+    it('keeps the mic open until the child finishes when a reply starts mid-utterance, then closes it', async () => {
+      const classroom = await start();
+      provider({ type: 'input_audio_buffer.speech_started', item_id: 'i1' });
+      await vi.waitFor(() => expect(classroom.getState()).toBe('listening'));
+      teacher('nudge'); await sleep(30);
+      expect(tracks[0].enabled).toBe(true);
+      provider({ type: 'input_audio_buffer.speech_stopped', item_id: 'i1' });
+      await vi.waitFor(() => expect(tracks[0].enabled).toBe(false));
+      await classroom.endLesson();
+    });
+    it('closes the mic anyway when the end of speech is never reported', async () => {
+      const classroom = await start();
+      vi.useFakeTimers();
+      try {
+        // The limit runs from the moment the teacher and the open mic overlap, not from the start of the speech.
+        provider({ type: 'input_audio_buffer.speech_started', item_id: 'i1' }); await vi.advanceTimersByTimeAsync(20_000); teacher('r');
+        await vi.advanceTimersByTimeAsync(CHILD_FINISH_MS - 1); expect(tracks[0].enabled).toBe(true);
+        await vi.advanceTimersByTimeAsync(1); expect(tracks[0].enabled).toBe(false);
+        expect(classroom.getState()).toBe('speaking');
+      } finally { vi.useRealTimers(); }
+      await classroom.endLesson();
+    });
+    it('gives one utterance a single allowance across back-to-back replies, and the next one a new allowance', async () => {
+      const classroom = await start();
+      vi.useFakeTimers();
+      try {
+        const stop = (id: string) => provider({ type: 'output_audio_buffer.stopped', response_id: id });
+        provider({ type: 'input_audio_buffer.speech_started', item_id: 'i1' }); teacher('r1');
+        await vi.advanceTimersByTimeAsync(CHILD_FINISH_MS - 1000); stop('r1'); teacher('r2');
+        await vi.advanceTimersByTimeAsync(999); expect(tracks[0].enabled).toBe(true);
+        await vi.advanceTimersByTimeAsync(1); expect(tracks[0].enabled).toBe(false);
+        provider({ type: 'input_audio_buffer.speech_stopped', item_id: 'i1' }); stop('r2'); await vi.advanceTimersByTimeAsync(600);
+        expect(tracks[0].enabled).toBe(true);
+        provider({ type: 'input_audio_buffer.speech_started', item_id: 'i2' }); teacher('r3');
+        await vi.advanceTimersByTimeAsync(CHILD_FINISH_MS - 1); expect(tracks[0].enabled).toBe(true);
+      } finally { vi.useRealTimers(); }
+      await classroom.endLesson();
+    });
+    it('still closes the mic at once for pause while the child talks', async () => {
+      const classroom = await start();
+      provider({ type: 'input_audio_buffer.speech_started', item_id: 'i1' });
+      await vi.waitFor(() => expect(classroom.getState()).toBe('listening'));
+      await classroom.setPaused(true); expect(tracks[0].enabled).toBe(false); expect(localControl.pause).toHaveBeenCalled();
+      expect(clones[0].enabled).toBe(false);
+      await classroom.setPaused(false); expect(clones[0].enabled).toBe(true); expect(localControl.resume).toHaveBeenCalled();
+      await classroom.endLesson();
+    });
+    it('reports speech over the closed mic with the reason and length only, from a copy of the track', async () => {
+      const classroom = await start(); await vi.waitFor(() => expect(clones).toHaveLength(1));
+      teacher('r'); await vi.waitFor(() => expect(tracks[0].enabled).toBe(false));
+      expect(clones[0].enabled).toBe(true);
+      local.onOnset!(); local.onStart(); local.onEnd({ voicedMs: 480.4, sinceStartMs: 300 });
+      await vi.waitFor(() => expect(unheard()).toHaveLength(1));
+      expect(unheard()[0]).toMatchObject({ sessionId: 'session-1', learnerId: 'child', outcome: 'unheard', reason: 'teacher', voicedMs: 480, sinceTeacherMs: null, reopened: false });
+      provider({ type: 'output_audio_buffer.stopped', response_id: 'r' });
+      await vi.waitFor(() => expect(classroom.getState()).toBe('awaiting'));
+      // The detector is only sure ~200 ms after the first voiced frame; what counts is that the mic was closed at that frame.
+      local.onOnset!(); await vi.waitFor(() => expect(tracks[0].enabled).toBe(true)); local.onStart(); local.onEnd({ voicedMs: 700, sinceStartMs: 500 });
+      await vi.waitFor(() => expect(unheard()).toHaveLength(2));
+      expect(unheard()[1]).toMatchObject({ reason: 'release', reopened: true }); expect(unheard()[1].sinceTeacherMs).toBeLessThan(500);
+      // An open mic needs no report: the provider hears it.
+      local.onOnset!(); local.onStart(); local.onEnd({ voicedMs: 700, sinceStartMs: 500 }); await sleep(20); expect(unheard()).toHaveLength(2);
+      await classroom.endLesson();
+      expect(clones[0].stop).toHaveBeenCalled(); expect(tracks[0].stop).toHaveBeenCalled(); expect(localControl.destroy).toHaveBeenCalled();
+    });
+    it('does not listen locally with speaker mode off', async () => {
+      const classroom = await start(false); await sleep(20);
+      expect(startLocalSpeech).not.toHaveBeenCalled(); expect(clones).toHaveLength(0); await classroom.endLesson();
+    });
+    it('teaches on when local detection cannot load, and releases its track', async () => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.mocked(startLocalSpeech).mockRejectedValueOnce(new Error('no wasm'));
+      const classroom = await start(); await vi.waitFor(() => expect(error).toHaveBeenCalled());
+      expect(classroom.getState()).toBe('awaiting'); expect(clones[0].stop).toHaveBeenCalled(); expect(tracks[0].enabled).toBe(true);
+      await classroom.endLesson(); error.mockRestore();
+    });
+    it('destroys detection that finishes loading after the lesson ended', async () => {
+      let ready!: (value: typeof localControl) => void;
+      vi.mocked(startLocalSpeech).mockImplementationOnce(() => new Promise((resolve) => { ready = resolve; }));
+      const classroom = await start(); await vi.waitFor(() => expect(startLocalSpeech).toHaveBeenCalled());
+      await classroom.endLesson(); expect(clones[0].stop).toHaveBeenCalled();
+      ready(localControl); await vi.waitFor(() => expect(localControl.destroy).toHaveBeenCalled());
     });
   });
   it('shows committed card switches once in order and ignores a stale or repeated revision', async () => {
@@ -344,6 +442,17 @@ describe('word-card sounds', () => {
     await sleep(300); expect(tracks[0].enabled).toBe(false);
     await vi.waitFor(() => expect(tracks[0].enabled).toBe(true));
     expect(sounds.play).toHaveBeenCalledTimes(1);
+    await classroom.endLesson();
+  });
+  it('plays a sound that waited for a manual turn once that turn is over, and closes the mic for it', async () => {
+    turnMode = 'manual';
+    const { classroom, cues } = await soundStarted();
+    local.onStart(); push({ type: 'receipt', receipt: receipt(2, 'interactive', 'drum', { cue: 'sound' }) });
+    await vi.waitFor(() => expect(cues).toEqual([{ cardId: 'drum', status: 'waiting' }]));
+    expect(sounds.play).not.toHaveBeenCalled(); expect(tracks[0].enabled).toBe(true);
+    local.onEnd({ sinceStartMs: 300, voicedMs: 300 });
+    await vi.waitFor(() => expect(sounds.play).toHaveBeenCalledTimes(1), { timeout: 3000 });
+    expect(tracks[0].enabled).toBe(false);
     await classroom.endLesson();
   });
   it('does not play while paused and plays after resume', async () => {

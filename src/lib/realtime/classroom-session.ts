@@ -6,7 +6,7 @@ import { isResumableProgress, resolveResumeCardId } from '@/lib/agent/course-pro
 import { getCourseProgress } from '@/lib/db/queries';
 import { getLearner } from '@/lib/db/learners';
 import { getCourseById } from '@/data/courses';
-import type { MockUtterance, PresentedTarget, RealtimeEvent } from '@/lib/realtime-protocol';
+import type { MockUtterance, PresentedTarget, RealtimeEvent, UnheardSpeech } from '@/lib/realtime-protocol';
 import type { ResumeInfo } from '@/lib/lesson-protocol';
 import type { PhaseName } from '@/types/course';
 import { sessionStore, type Session } from '@/lib/agent/session-store';
@@ -98,6 +98,11 @@ export class RealtimeClassroomSession {
   pause(paused: boolean): void { this.require(); this.conversation.setPaused(paused); }
   /** Experimental manual-turn mode: the child started or stopped speaking (NOT_FOUND outside that mode). */
   speech(phase: 'start' | 'end', voicedMs?: number): void { this.require(); this.conversation.childSpeech(phase, voicedMs); }
+  /** Diagnostic only: may be the teacher's own echo, so it changes nothing and does not keep an idle call alive. */
+  unheard({ reason, voicedMs, sinceTeacherMs, reopened }: UnheardSpeech): void {
+    if (this.expired) throw new Error('SESSION_EXPIRED');
+    log.info('speech not captured', { sessionId: this.session.id, reason, voicedMs, sinceTeacherMs, reopened });
+  }
   mockSpeech(utterance: MockUtterance): void {
     this.require();
     if (!(this.call instanceof MockRealtimeCall)) throw new Error('NOT_FOUND');

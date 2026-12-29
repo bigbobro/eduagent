@@ -17,6 +17,12 @@ const live = args.includes('--live');
 const manualTurn = args.includes('--manual-turn');
 // Home 「从头复习」 entry: open the lesson with ?fresh=1, which the page drops from the URL once the lesson started.
 const fresh = args.includes('--fresh');
+// Offline only: the provider's automatic reply goes missing (never created, failed, empty) and the app must answer once.
+const missedAnswer = args.includes('--missed-answer');
+if (missedAnswer && (live || manualTurn)) throw new Error('--missed-answer is an offline auto-turn scenario');
+// Offline only: a word spoken while speaker mode keeps the mic closed must stay out of the lesson's track and be counted once.
+const unheard = args.includes('--unheard');
+if (unheard && (live || manualTurn)) throw new Error('--unheard is an offline auto-turn scenario');
 if (live === args.includes('--mock')) throw new Error('Choose --live or --mock explicitly');
 const course = getCourseById(option('--course', 'animals')) as Course;
 if (!course) throw new Error('Unknown course');
@@ -46,7 +52,7 @@ async function main() {
   const settings = await (await fetch(`${base}/api/settings`)).json();
   if (Boolean(settings.mock) !== !live) throw new Error('Server provider mode differs from requested smoke');
   if (manualTurn && settings.realtimeTurnMode !== 'manual') throw new Error('--manual-turn needs manual turn mode (saved setting 实验：示范时跟读不打断老师, or REALTIME_TURN_MODE=manual)');
-  if (manualTurn && !(await fetch(`${base}/vad/silero_vad_v5.onnx`)).ok) throw new Error('VAD assets missing: run pnpm vad:assets before starting the server');
+  if ((manualTurn || unheard) && !(await fetch(`${base}/vad/silero_vad_v5.onnx`)).ok) throw new Error('VAD assets missing: run pnpm vad:assets before starting the server');
   if (manualTurn && (args.includes('--sitting') || args.includes('--resume-short'))) throw new Error('--manual-turn does not combine with --sitting/--resume-short');
   const learner = await (await fetch(`${base}/api/learners`, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Realtime 自然对话验证' }) })).json();
   if (!learner.id) throw new Error('Could not create test child');
@@ -59,6 +65,7 @@ async function main() {
   const errors: string[] = []; const requests: object[] = [];
   // VAD evidence: when the page sent speech signals (server-visible), and when the script injected each clip.
   const speechSignals: Array<{ phase: string; t: number; voicedMs?: number }> = [];
+  const unheardReports: Array<{ reason: string; voicedMs: number; sinceTeacherMs: number | null; reopened: boolean }> = [];
   const injections: Array<{ label: string; t0: number; t1: number }> = [];
   let sessionId = ''; let quizId = ''; let endStatus = 0;
   let guardDb: Database | undefined;
@@ -79,6 +86,7 @@ async function main() {
       if (!req.url().endsWith('/api/realtime')) return;
       const body = req.postDataJSON();
       if (body.action === 'speech') { speechSignals.push({ phase: body.phase, t: Date.now(), voicedMs: body.voicedMs }); return; }
+      if (body.action === 'overlap') { unheardReports.push({ reason: body.reason, voicedMs: body.voicedMs, sinceTeacherMs: body.sinceTeacherMs, reopened: body.reopened }); return; }
       if (body.action === 'start') { lessonStarted = Date.now(); startSentFresh = body.fresh === true; }
       if (body.action === 'end') endRequested = true;
       if (body.action === 'presented') currentTarget = body.target.id;
@@ -93,10 +101,10 @@ async function main() {
     });
     const soundFiles: Record<string, number> = {};
     page.on('response', (response) => { const url = new URL(response.url()); if (url.pathname.startsWith('/sounds/words/')) soundFiles[url.pathname] = response.status(); });
-    await page.addInitScript(({ generator }) => {
+    await page.addInitScript(({ generator, speakerOff }) => {
       const w = window as unknown as Record<string, unknown>;
       // Live and manual-turn runs test barge-in with synthetic audio, so they need the mic open while the teacher speaks.
-      if (generator) localStorage.setItem('eduagent.speakerMode', 'off');
+      if (speakerOff) localStorage.setItem('eduagent.speakerMode', 'off');
       // Mock runs keep speaker mode on (default): sample the mic track against the conversation state.
       const micSamples: Array<{ state: string; enabled: boolean; cue: string | null }> = []; w.__micSamples = micSamples;
       // The current card is the last hero (a leaving card may still animate out before it). No named helper functions in
@@ -116,6 +124,10 @@ async function main() {
         if (!last || last.cardId !== entry.cardId || last.cue !== entry.cue || last.hidden !== entry.hidden) cards.push(entry);
       }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-sound-cue', 'data-word-hidden', 'data-card-id'] });
       const tracks: MediaStreamTrack[] = []; w.__smokeTracks = tracks;
+      // Copies of the mic track (local speech detection) must be released too.
+      const clones: MediaStreamTrack[] = []; w.__smokeClones = clones;
+      const nativeClone = MediaStreamTrack.prototype.clone;
+      MediaStreamTrack.prototype.clone = function () { const copy = nativeClone.call(this); clones.push(copy); return copy; };
       const timeline: Array<{ t: number; state: string }> = []; w.__timeline = timeline;
       new MutationObserver(() => {
         const state = document.querySelector('[data-conversation-state]')?.getAttribute('data-conversation-state');
@@ -149,7 +161,7 @@ async function main() {
         tracks.push(track);
         return new MediaStream([track]);
       };
-    }, { generator: live || manualTurn });
+    }, { generator: live || manualTurn || unheard, speakerOff: live || manualTurn });
     // The desktop shell may still be finishing its own first navigation; retry once if it aborts ours.
     if (desktop) await page.waitForLoadState('load').catch(() => {});
     const lessonUrl = `${base}/lesson/${course.id}?learnerId=${learner.id}${fresh ? '&fresh=1' : ''}`;
@@ -197,7 +209,7 @@ async function main() {
     };
     // Mock: tell the offline provider what kind of utterance this is, then inject the audio. Manual turn: the page's VAD
     // detects it and sends the speech signals itself, so the script sends none.
-    const speak = async (utterance: { kind: 'attempt' } | { kind: 'request'; cardId: string } | { kind: 'chat' }, audio: string, label: string = utterance.kind) => {
+    const speak = async (utterance: { kind: 'attempt'; reply?: 'none' | 'failed' | 'empty' } | { kind: 'request'; cardId: string } | { kind: 'chat'; playMs?: number }, audio: string, label: string = utterance.kind) => {
       if (!live) {
         const response = await fetch(`${base}/api/realtime`, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'mock-speech', sessionId, learnerId: learner.id, utterance }) });
         if (!response.ok) throw new Error(`mock speech HTTP ${response.status}`);
@@ -246,6 +258,61 @@ async function main() {
     await page.screenshot({ path: path.join(out, 'requested-card.png') });
     await quiet('after switch');
 
+    if (missedAnswer) {
+      const teacherLines = async () => page.locator('.p2-message:not(.p2-me)').count();
+      const missed: Record<string, number> = {}; results.missedAnswerMs = missed;
+      for (const reply of ['none', 'failed', 'empty'] as const) {
+        const card = cardOf(await hero()); if (!card) throw new Error('No displayed card');
+        const before = (await words()).attempts[card.english] ?? 0; const cardBefore = await hero(); const linesBefore = await teacherLines(); const at = Date.now();
+        await speak({ kind: 'attempt', reply }, '');
+        // Well before the 10 s silence nudge, which would be the wrong answer to a child who did speak.
+        await until(`missed answer (${reply}) answered`, async () => await hero() !== cardBefore, 6000);
+        missed[reply] = Date.now() - at;
+        await quiet(`after missed answer (${reply})`);
+        const saved = ((await words()).attempts[card.english] ?? 0) - before;
+        if (saved !== 1) throw new Error(`A missed answer (${reply}) was recorded ${saved} times`);
+        if (await teacherLines() !== linesBefore + 1) throw new Error(`The teacher answered a missed answer (${reply}) ${await teacherLines() - linesBefore} times`);
+      }
+    }
+    if (unheard) {
+      const card = cardOf(await hero()); if (!card) throw new Error('No displayed card');
+      const attempts = JSON.stringify((await words()).attempts);
+      const micOpen = () => page.evaluate(() => (window as unknown as { __smokeTracks: MediaStreamTrack[] }).__smokeTracks[0].enabled);
+      // Loudest sample on the lesson's own track (what a real provider would receive) while the clip is spoken into the room.
+      const sayInRoom = (audio: string) => page.evaluate(async (data) => {
+        const w = window as unknown as { __smokeTracks: MediaStreamTrack[]; __speak: (b: string) => Promise<void> };
+        const context = new AudioContext(); const analyser = context.createAnalyser(); analyser.fftSize = 2048;
+        context.createMediaStreamSource(new MediaStream([w.__smokeTracks[0]])).connect(analyser);
+        const buffer = new Float32Array(analyser.fftSize); let peak = 0;
+        const timer = setInterval(() => { analyser.getFloatTimeDomainData(buffer); buffer.forEach((sample) => { peak = Math.max(peak, Math.abs(sample)); }); }, 20);
+        await w.__speak(data); clearInterval(timer); await context.close();
+        return peak;
+      }, audio);
+      const word = clip(`word_${card.id}`, card.english, 'Samantha');
+      const late = clip('late-start', 'elephant, elephant, elephant', 'Samantha');
+      // a. the whole word falls inside the teacher's speech
+      await page.waitForTimeout(3000); // the detector loads after the lesson starts
+      unheardReports.length = 0;
+      await speak({ kind: 'chat', playMs: 5000 }, '');
+      await until('teacher speaking, mic closed', async () => await state() === 'speaking' && !(await micOpen()), 5000);
+      const peakClosed = await sayInRoom(word);
+      await until('missed word reported', async () => unheardReports.length > 0, 4000);
+      if (unheardReports[0].reason !== 'teacher') throw new Error(`Unexpected report: ${JSON.stringify(unheardReports)}`);
+      if (peakClosed > 0) throw new Error(`The closed mic track carried sound (peak ${peakClosed})`);
+      await quiet('after the teacher');
+      // b. the word starts just after the teacher finished, before the mic reopens
+      await speak({ kind: 'chat', playMs: 1500 }, '');
+      await until('teacher speaking again', async () => await state() === 'speaking', 5000);
+      await page.waitForFunction(() => document.querySelector('[data-conversation-state]')?.getAttribute('data-conversation-state') === 'awaiting', undefined, { polling: 20, timeout: 10000 });
+      const peakOpen = await sayInRoom(late);
+      await until('early word reported', async () => unheardReports.length > 1, 4000);
+      await quiet('after unheard speech');
+      if (unheardReports.length !== 2 || unheardReports[1].reason !== 'release' || !unheardReports[1].reopened) throw new Error(`Unexpected reports: ${JSON.stringify(unheardReports)}`);
+      // Control for the silence check above: the same tap does hear the track once it is open.
+      if (!(peakOpen > 0.01)) throw new Error('The silence check cannot hear an open mic');
+      if (JSON.stringify((await words()).attempts) !== attempts) throw new Error('Unheard speech was counted as an attempt');
+      results.unheard = { reports: unheardReports, peakClosed, peakOpen };
+    }
     if (manualTurn) {
       // Experimental manual-turn scenario: a short echo must not cut the teacher off and is answered afterwards; sustained speech stops the teacher.
       const marks = async () => (await page.locator('.p2-message:not(.p2-me)').allTextContents()).filter((text) => /\s…$/.test(text)).length;
@@ -511,6 +578,7 @@ async function main() {
       }
     } else if (await page.locator('[data-sound-cue]').count()) throw new Error('A course without word sounds showed a sound cue');
     await page.waitForFunction(() => (window as unknown as { __smokeTracks: MediaStreamTrack[] }).__smokeTracks.every((track) => track.readyState === 'ended'), undefined, { timeout: 10000 });
+    await page.waitForFunction(() => (window as unknown as { __smokeClones: MediaStreamTrack[] }).__smokeClones.every((track) => track.readyState === 'ended'), undefined, { timeout: 10000 });
     if (errors.length) throw new Error(`Page errors: ${errors.join('; ')}`);
     Object.assign(results, { sessionId, trackCount, microphoneStopped: true, requests, progress: await words() });
     log(`passed; evidence ${out}`);
