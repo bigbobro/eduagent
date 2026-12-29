@@ -41,6 +41,13 @@ const CLASSROOM_MODES = [
   { id: 'realtime', label: 'Realtime 自然对话 · OpenAI' },
 ] as const;
 
+function modeHint(mode: 'legacy' | 'realtime'): string {
+  if (mode === 'legacy') return '按住空格键或屏幕上的按钮说话，说完松开。等麻吉说完再按。';
+  return isSpeakerModeOn()
+    ? '不用按键，直接说。等麻吉说完再开口，说完停一下，麻吉就会接话。'
+    : '不用按键，直接说，也可以插话。说完停一下，麻吉就会接话。';
+}
+
 export function PhasedLessonView({ course: incomingCourse, learnerId, learnerName, fresh, onStarted }: PhasedLessonViewProps) {
   const router = useRouter();
   // The classroom's lifetime follows the course id, not the prop's object identity: a server re-render
@@ -49,12 +56,41 @@ export function PhasedLessonView({ course: incomingCourse, learnerId, learnerNam
   const [course, setCourse] = useState(incomingCourse);
   if (incomingCourse.id !== course.id) setCourse(incomingCourse);
   const [mode, setMode] = useState<'legacy' | 'realtime'>('legacy');
+  // False until the saved choice or the configured services settle the default; the lesson cannot start before that.
+  const [modeReady, setModeReady] = useState(false);
+  const modeChosen = useRef(false);
   const modeRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const selectMode = (next: (typeof CLASSROOM_MODES)[number]['id']) => {
+    modeChosen.current = true;
     setMode(next);
+    setModeReady(true);
     try { localStorage.setItem('eduagent.classroomMode', next); } catch {}
   };
-  useEffect(() => { try { if (localStorage.getItem('eduagent.classroomMode') === 'realtime') setMode('realtime'); } catch {} }, []);
+  useEffect(() => {
+    let saved: string | null = null;
+    try { saved = localStorage.getItem('eduagent.classroomMode'); } catch {}
+    if (saved === 'legacy' || saved === 'realtime') {
+      setMode(saved);
+      setModeReady(true);
+      return;
+    }
+    let active = true;
+    void (async () => {
+      let realtimeOnly = false;
+      try {
+        const response = await fetch('/api/settings');
+        const settings = response.ok ? await response.json() as { configured?: boolean; realtimeConfigured?: boolean } : null;
+        realtimeOnly = settings?.configured === false && settings.realtimeConfigured === true;
+      } catch (err) {
+        console.error('[lesson] default mode check failed', { message: err instanceof Error ? err.message : 'unknown' });
+      }
+      if (!active || modeChosen.current) return;
+      // Not stored: only a mode the parent picked is remembered.
+      if (realtimeOnly) setMode('realtime');
+      setModeReady(true);
+    })();
+    return () => { active = false; };
+  }, []);
   const v2Ref = useRef<Classroom | null>(null);
   const [introSubtitle, setIntroSubtitle] = useState('');
   const [quizIndex, setQuizIndex] = useState(0);
@@ -232,7 +268,7 @@ export function PhasedLessonView({ course: incomingCourse, learnerId, learnerNam
       <div className="p2-mode">
         {!started ? <>
           <span id="p2-mode-label">课堂模式</span>
-          <div className="shell-segments" role="radiogroup" aria-labelledby="p2-mode-label">
+          <div className="shell-segments" role="radiogroup" aria-labelledby="p2-mode-label" aria-describedby={modeReady ? 'p2-mode-hint' : undefined}>
             {CLASSROOM_MODES.map(({ id, label }, index) => (
               <button
                 key={id}
@@ -255,6 +291,7 @@ export function PhasedLessonView({ course: incomingCourse, learnerId, learnerNam
               >{label}</button>
             ))}
           </div>
+          {modeReady && <span id="p2-mode-hint" className="p2-mode-hint">{modeHint(mode)}</span>}
         </> : <span>{mode === 'realtime' ? `Realtime 自然对话课堂 · OpenAI（${speakerMode ? '等老师说完再说' : '直接说话，可随时插话'}）` : '原有课堂 · 豆包语音'}</span>}
         {battleScene && <button type="button" className="p2-subs-toggle" aria-pressed={subtitlesOpen} onClick={() => setSubtitlesOpen((open) => !open)}>{subtitlesOpen ? '收起字幕' : '字幕'}</button>}
       </div>
@@ -274,6 +311,7 @@ export function PhasedLessonView({ course: incomingCourse, learnerId, learnerNam
             activeCardId={introActiveCardId}
             onWordClick={() => {}}
             onStart={handleStart}
+            startDisabled={!modeReady}
           />
         )}
         {started && !transitionRetry && !sittingEnded && phase === 'intro' && (

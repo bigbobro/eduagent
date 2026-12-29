@@ -140,11 +140,78 @@ describe('PhasedLessonView', () => {
   beforeEach(() => {
     const course: CourseProgress = { courseId:'food',courseTitle:'食物 Food',courseTone:'peach',totalWords:12,masteredWords:0,timesStarted:1,progressPercent:100,completed:true,hasResume:false,words:foodCourse.cards.filter(c=>c.kind==='word').map((c,i)=>({word:c.english,zh:c.chinese,imageUrl:c.imageUrl,attempts:1,correct:1,masteryStars:i===0?2:0,lastPracticed:null})) };
     vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify(url.includes('/api/learners') ? [{id:'test-learner',name:'宝宝'}] : url.includes('/api/progress') ? {courses:[course]} : url.includes('/api/sessions') ? [] : {totalSessions:1,totalMinutes:1,last7Days:[]}))));
+    // A saved mode lets these lesson-flow tests start right away; the default is covered in its own block below.
+    const saved = new Map([['eduagent.classroomMode', 'legacy']]);
+    vi.stubGlobal('localStorage', { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => saved.set(key, value) });
     lessonInstances.length = 0;
     phasedInstances.length = 0;
     phasedStartQueue.length = 0;
     phasedResumeQueue.length = 0;
     routerPush.mockClear();
+  });
+
+  describe('classroom mode default and preview instructions', () => {
+    const LEGACY = '按住空格键或屏幕上的按钮说话，说完松开。等麻吉说完再按。';
+    const SPEAKER = '不用按键，直接说。等麻吉说完再开口，说完停一下，麻吉就会接话。';
+    const HEADSET = '不用按键，直接说，也可以插话。说完停一下，麻吉就会接话。';
+    const realtimeOnly = { configured: false, realtimeConfigured: true };
+    const setup = (settings: () => Promise<Response>, saved: Record<string, string> = {}) => {
+      const values = new Map(Object.entries(saved));
+      vi.stubGlobal('localStorage', { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value) });
+      vi.stubGlobal('fetch', vi.fn(settings));
+      render(<PhasedLessonView learnerId="test-learner" course={foodCourse} />);
+      return values;
+    };
+    const reply = (body: unknown, status = 200) => async () => new Response(JSON.stringify(body), { status });
+    const startButton = () => screen.getByRole('button', { name: '我们开始吧' }) as HTMLButtonElement;
+    const checked = () => screen.getAllByRole('radio').find((radio) => radio.getAttribute('aria-checked') === 'true')?.textContent;
+
+    it.each([
+      ['only Realtime is configured', reply(realtimeOnly), {}, 'Realtime', SPEAKER],
+      ['only the original classroom is configured', reply({ configured: true, realtimeConfigured: false }), {}, '原有课堂', LEGACY],
+      ['both are configured', reply({ configured: true, realtimeConfigured: true }), {}, '原有课堂', LEGACY],
+      ['the settings response is an error', reply(realtimeOnly, 500), {}, '原有课堂', LEGACY],
+      ['the settings request fails', async () => { throw new Error('offline'); }, {}, '原有课堂', LEGACY],
+      ['the original classroom was saved', reply(realtimeOnly), { 'eduagent.classroomMode': 'legacy' }, '原有课堂', LEGACY],
+      ['Realtime was saved', reply({ configured: true, realtimeConfigured: false }), { 'eduagent.classroomMode': 'realtime' }, 'Realtime', SPEAKER],
+    ])('when %s', async (_name, settings, saved, mode, hint) => {
+      const values = setup(settings, saved);
+      await waitFor(() => expect(startButton().disabled).toBe(false));
+      expect(checked()).toContain(mode);
+      expect(screen.getByText(hint)).toBeTruthy();
+      // A default is not a choice: it must not be stored as one.
+      expect(values.get('eduagent.classroomMode')).toBe((saved as Record<string, string>)['eduagent.classroomMode']);
+    });
+
+    it('cannot start before the default is known', async () => {
+      let finish: (value: Response) => void = () => {};
+      setup(() => new Promise((resolve) => { finish = resolve; }));
+      await act(async () => {});
+      expect(startButton().disabled).toBe(true);
+      fireEvent.click(startButton());
+      expect(startButton()).toBeTruthy();
+      await act(async () => { finish(new Response(JSON.stringify(realtimeOnly))); });
+      expect(startButton().disabled).toBe(false);
+      expect(checked()).toContain('Realtime');
+    });
+
+    it('keeps a choice made while the settings are still loading', async () => {
+      let finish: (value: Response) => void = () => {};
+      setup(() => new Promise((resolve) => { finish = resolve; }));
+      await act(async () => {});
+      fireEvent.click(screen.getByRole('radio', { name: /原有课堂/ }));
+      expect(startButton().disabled).toBe(false);
+      await act(async () => { finish(new Response(JSON.stringify(realtimeOnly))); });
+      expect(checked()).toContain('原有课堂');
+    });
+
+    it('changes the instructions with the mode and the speaker setting', async () => {
+      setup(reply({ configured: true, realtimeConfigured: true }), { 'eduagent.speakerMode': 'off' });
+      expect(await screen.findByText(LEGACY)).toBeTruthy();
+      fireEvent.click(screen.getByRole('radio', { name: /Realtime/ }));
+      expect(screen.getByText(HEADSET)).toBeTruthy();
+      expect(screen.queryByText(LEGACY)).toBeNull();
+    });
   });
 
   it('initial render shows IntroFrame and start button', () => {

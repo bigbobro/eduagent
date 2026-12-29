@@ -31,7 +31,7 @@ export function ConnectPanel({
   return (
     <div className="settings-panel">
       <p className="settings-lead">
-        Key 只保存在这台电脑上。上课时孩子的语音会发送到豆包识别。改完先点「测试连接」。
+        Key 只保存在这台电脑上。这里设置的是原有课堂，孩子的语音会发送到豆包识别。改完先点「测试连接」。
       </p>
       <SettingsNotice
         info={draft.info}

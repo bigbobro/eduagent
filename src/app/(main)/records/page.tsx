@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { RecordsPage } from '@/components/records/RecordsPage';
 import { useLearningRecords } from '@/components/records/useLearningRecords';
 import { saveCurrentLearnerId } from '@/lib/current-learner';
+import { clearChildSkipped } from '@/lib/onboarding-entry';
 
 export default function Page() {
   const router = useRouter();
@@ -20,7 +21,10 @@ export default function Page() {
       onRetry={reload}
       onStart={() => router.push('/')}
       onPickLearner={learner => saveCurrentLearnerId(learner.id)}
-      onAddLearner={() => router.push('/settings#learner-name')}
+      onAddLearner={() => {
+        clearChildSkipped();
+        router.push('/onboarding?step=3');
+      }}
     />
   );
 }

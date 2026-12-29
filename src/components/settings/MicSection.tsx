@@ -222,7 +222,7 @@ export function MicSection({
           </p>
         </div>
         <p className="settings-lead">
-          只有孩子按住空格或按钮时才录音,声音发送到豆包识别。
+          原有课堂：按住空格或按钮时才录音，声音发送到豆包。自然对话课堂：上课时不用按键，声音发送到 OpenAI，可以随时暂停麦克风。
         </p>
       </div>
       {embedded && (

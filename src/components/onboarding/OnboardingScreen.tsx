@@ -160,7 +160,7 @@ function MicStep({ onAllowed, onSkip }: { onAllowed: () => void; onSkip: () => v
       <span className="ui-tag">第 2 步 · 共 3 步</span>
       <h2>允许使用麦克风</h2>
       <p>
-        上课时,孩子按住空格或按钮跟读。只有按住的时候才录音,声音发送到豆包识别后用于判断发音。以后也可以在「设置 › 麦克风」里修改。
+        上课要开口说英语，所以需要麦克风。怎么说话，每节课开始前都会提示。以后也可以在「设置 › 麦克风」里修改。
       </p>
       <MicSection
         variant="embedded"

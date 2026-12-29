@@ -53,8 +53,11 @@ describe('OnboardingScreen', () => {
     render(<OnboardingScreen />);
     expect(await screen.findByRole('heading', { name: '连上 AI 老师和语音服务' })).toBeTruthy();
     expect(await screen.findByTestId('result-听写')).toHaveTextContent('未测试');
+    expect(screen.getByText('Key 只保存在这台电脑上。这里设置的是原有课堂，孩子的语音会发送到豆包识别。改完先点「测试连接」。')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '以后再说' }));
     expect(await screen.findByRole('heading', { name: '允许使用麦克风' })).toBeTruthy();
+    expect(screen.getByText('上课要开口说英语，所以需要麦克风。怎么说话，每节课开始前都会提示。以后也可以在「设置 › 麦克风」里修改。')).toBeTruthy();
+    expect(screen.getByText('原有课堂：按住空格或按钮时才录音，声音发送到豆包。自然对话课堂：上课时不用按键，声音发送到 OpenAI，可以随时暂停麦克风。')).toBeTruthy();
     expect(storage.get(ONBOARDING_SKIP_CONFIG)).toBe('1');
     expect(permission.request).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '以后再说' }));
