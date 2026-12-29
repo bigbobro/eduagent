@@ -73,6 +73,7 @@ type BoundTarget = PresentedTarget & { soundQuizRevision?: number };
 type RequestKind = 'opening' | 'followup' | 'present-quiz' | 'repeat' | 'pick-feedback' | 'goodbye' | 'commit' | 'nudge' | 'answer';
 interface AppRequest { id: string; kind: RequestKind; note?: string; parent?: string; quizId?: string; feedbackFor?: string; noTools?: boolean; commitTarget?: BoundTarget | null; interruptions?: Interruption[] }
 interface ResponseState { input: string | null; kind: string; transcript: string; feedbackFor?: string; replyMs?: number; completed?: boolean; discarded?: boolean }
+const REPLY_LOST_NUDGE = '[app] The child did answer just now, but your reply never came through. In one short sentence, say you did not catch it (for example 「刚才没接上，你再说一次好吗？」) and invite them to say it again. Do not say they were quiet or wrong. This is not an attempt.';
 const SURVIVES_SPEECH: RequestKind[] = ['present-quiz', 'goodbye'];
 function safeCode(code: string | undefined): string { return code && /^[a-z0-9_]{1,80}$/i.test(code) ? code.toUpperCase() : 'UNKNOWN'; }
 function errorCode(error: unknown, fallback: string): string { return error instanceof Error && /^[A-Z0-9_]{1,100}$/.test(error.message) ? error.message : fallback; }
@@ -167,6 +168,9 @@ export class NaturalConversation {
   private silenceTiming: typeof SILENCE;
   // Auto mode only: countdown to the next nudge while the teacher is idle and the child silent; `nudges` counts those in a row.
   private silence: { timer: ReturnType<typeof setTimeout> | null; nudges: number } = { timer: null, nudges: 0 };
+  /** The child answered, and neither the provider nor the app's own request produced a reply. Until the teacher is heard or the
+   *  child acts, the next nudge owns up to that instead of calling the child quiet. */
+  private replyLost = false;
   constructor(private session: Session, private port: ConversationPort, private timing = SITTING, options: { manualTurn?: boolean; game?: boolean; silence?: typeof SILENCE; assessmentWaitMs?: number } = {}) {
     ({ rules: this.noteRules, extraWords: this.extraWords } = createAppNotes(session.memory.clearedCardIds));
     this.manual = Boolean(options.manualTurn); this.game = Boolean(options.game); this.silenceTiming = options.silence ?? SILENCE;
@@ -242,8 +246,13 @@ export class NaturalConversation {
     this.silence.timer = null;
     if (!this.silenceIdle()) return;
     this.silence.nudges++;
-    log.info('silence nudge', { sessionId: this.session.id, n: this.silence.nudges });
-    this.enqueue({ kind: 'nudge', noTools: true, note: '[app] The child has been quiet for about ten seconds. In one short sentence, make it one step easier or invite them again (for a tap-the-picture question, say the word once more). Do not repeat your last sentence word for word. This is not an attempt.' });
+    log.info('silence nudge', { sessionId: this.session.id, n: this.silence.nudges, replyLost: this.replyLost });
+    this.enqueue({ kind: 'nudge', noTools: true, note: this.replyLost ? REPLY_LOST_NUDGE : '[app] The child has been quiet for about ten seconds. In one short sentence, make it one step easier or invite them again (for a tap-the-picture question, say the word once more). Do not repeat your last sentence word for word. This is not an attempt.' });
+  }
+
+  private clearReplyLost(): void {
+    this.replyLost = false;
+    this.queue = this.queue.filter((request) => request.note !== REPLY_LOST_NUDGE); // refused while another reply won
   }
 
   /** Runs the clock toward the next milestone; paused time is excluded by re-arming on every pause change. */
@@ -310,7 +319,7 @@ export class NaturalConversation {
     // An answer belongs to the card it was spoken at; a tool's follow-up is about the new card and stays due.
     const moved = Boolean(this.presented) && this.ledger.debt?.kind === 'answer';
     if (moved) this.dropAnswer('target-changed');
-    this.presented = target;
+    this.presented = target; this.clearReplyLost();
     for (const rule of this.noteRules) rule.presented?.(target.id);
     this.syncState();
     if (moved) { this.pump(); this.armSilence(); } // the dropped answer may have held back app speech
@@ -327,14 +336,14 @@ export class NaturalConversation {
   repeat(cardId: string): void {
     if (this.session.currentPhase !== 'interactive' || this.presented?.kind !== 'card' || this.presented.id !== cardId) throw new Error('INVALID_INPUT_ASSOCIATION');
     const card = this.card(cardId)!;
-    this.silence.nudges = 0;
+    this.silence.nudges = 0; this.clearReplyLost();
     this.dropAnswer('child-acted');
     this.enqueue({ kind: 'repeat', noTools: true, note: `[app] The child tapped "teach again" for ${card.english} / ${card.chinese}. Explain and demonstrate it again briefly. This is not an attempt.` });
   }
   pick(turnId: string, quizId: string, cardId: string): TeachingReceipt {
     const previous = this.picks.get(turnId);
     if (previous) return previous;
-    this.silence.nudges = 0;
+    this.silence.nudges = 0; this.clearReplyLost();
     if (this.presented?.kind !== 'quiz' || this.presented.id !== quizId) throw new Error('INVALID_INPUT_ASSOCIATION');
     this.dropAnswer('child-acted');
     const receipt = submitPick(this.session, { id: turnId, targetId: quizId, kind: 'pick', picked: cardId });
@@ -345,7 +354,7 @@ export class NaturalConversation {
   }
   changePhase(to: Session['currentPhase']): TeachingReceipt {
     const receipt = changePhase(this.session, to);
-    this.dropAnswer('phase-changed');
+    this.dropAnswer('phase-changed'); this.clearReplyLost();
     this.commit(receipt);
     this.syncState(); this.pump();
     return receipt;
@@ -356,7 +365,7 @@ export class NaturalConversation {
     this.updateCueTimer();
     this.armSitting();
     if (paused) {
-      this.dropAnswer('paused');
+      this.dropAnswer('paused'); this.clearReplyLost();
       // Question prompts and the goodbye wait for resume; chatty follow-ups are dropped.
       this.queue = this.queue.filter((request) => SURVIVES_SPEECH.includes(request.kind));
       if (this.active.size) this.port.send({ type: 'response.cancel' });
@@ -372,7 +381,7 @@ export class NaturalConversation {
     switch (event.type) {
       case 'input_audio_buffer.speech_started':
         this.cuePending = false;
-        this.childSpeaking = true; this.replySince = null; this.silence.nudges = 0;
+        this.childSpeaking = true; this.replySince = null; this.silence.nudges = 0; this.clearReplyLost();
         if (!this.manual) { const now = Date.now(); this.speechProbe = { at: now, startMs: event.audio_start_ms, playing: this.playing, active: this.active.size, playedMs: this.playingSince ? now - this.playingSince : null }; }
         // Bind the input to what the browser had rendered at speech start, not to later server state.
         if (event.item_id && !this.inputs.has(event.item_id)) this.inputs.set(event.item_id, { target: this.boundTarget() });
@@ -400,6 +409,7 @@ export class NaturalConversation {
       case 'output_audio_buffer.started':
         this.teacherHasSpoken = true; this.playing = true; this.playingSince ??= Date.now();
         this.ledger.settled(event.response_id);
+        if (!event.response_id || !this.responses.get(event.response_id)?.discarded) this.clearReplyLost();
         if (!this.manual && this.replySince !== null) {
           const replyMs = Math.max(0, Date.now() - this.replySince); this.replySince = null;
           log.info('reply wait', { sessionId: this.session.id, replyMs });
@@ -519,7 +529,7 @@ export class NaturalConversation {
     if (quota) this.dropAnswer('no-quota');
     const silentTools = response.status === 'completed' && (response.output ?? []).some((item) => item.type === 'function_call');
     // Heard, or its tools decide below whether the teacher speaks next. Anything else left the child without a reply.
-    if (silentTools || (response.status === 'completed' && state?.transcript.trim())) this.ledger.settled(response.id);
+    if (silentTools || (response.status === 'completed' && state?.transcript.trim())) { this.ledger.settled(response.id); if (!state?.discarded) this.clearReplyLost(); }
     else this.ledger.failed(response.id);
     if (response.status !== 'completed') {
       if (!this.manual) log.info('response ended early', { sessionId: this.session.id, status: response.status, reason: safeCode(response.status_details?.reason), kind: state?.kind ?? 'unknown', hadSpeech: Boolean(state?.transcript) });
@@ -757,7 +767,11 @@ export class NaturalConversation {
     if (this.ledger.uncommitted()) log.warn('speech end without commit', { sessionId: this.session.id });
     else {
       const debt = this.ledger.rescue();
-      if (!debt) this.dropAnswer('gave-up');
+      if (!debt) {
+        // A lost tool follow-up is not this case: the screen has usually moved on from what the child said.
+        this.replyLost = this.ledger.debt?.kind === 'answer';
+        this.dropAnswer('gave-up');
+      }
       else {
         log.info('answer rescued', { sessionId: this.session.id, kind: debt.kind, reason: debt.failed ? 'failed' : 'no-response', waitedMs: Date.now() - debt.since });
         const request: AppRequest = debt.kind === 'followup' ? { id: this.requestId(), kind: 'followup', parent: debt.parent, noTools: debt.noTools } : { id: this.requestId(), kind: 'answer' };
