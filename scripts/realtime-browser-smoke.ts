@@ -209,7 +209,7 @@ async function main() {
     };
     // Mock: tell the offline provider what kind of utterance this is, then inject the audio. Manual turn: the page's VAD
     // detects it and sends the speech signals itself, so the script sends none.
-    const speak = async (utterance: { kind: 'attempt'; reply?: 'none' | 'failed' | 'empty' } | { kind: 'request'; cardId: string } | { kind: 'chat'; playMs?: number }, audio: string, label: string = utterance.kind) => {
+    const speak = async (utterance: { kind: 'attempt'; reply?: 'none' | 'failed' | 'empty'; rescue?: 'failed' } | { kind: 'request'; cardId: string } | { kind: 'chat'; playMs?: number }, audio: string, label: string = utterance.kind) => {
       if (!live) {
         const response = await fetch(`${base}/api/realtime`, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'mock-speech', sessionId, learnerId: learner.id, utterance }) });
         if (!response.ok) throw new Error(`mock speech HTTP ${response.status}`);
@@ -273,6 +273,19 @@ async function main() {
         if (saved !== 1) throw new Error(`A missed answer (${reply}) was recorded ${saved} times`);
         if (await teacherLines() !== linesBefore + 1) throw new Error(`The teacher answered a missed answer (${reply}) ${await teacherLines() - linesBefore} times`);
       }
+      // The app's own request fails as well: the first nudge says so, the next one is the ordinary one.
+      const lines = async () => page.locator('.p2-message:not(.p2-me)').allTextContents();
+      const card = cardOf(await hero()); if (!card) throw new Error('No displayed card');
+      const attemptsBefore = (await words()).attempts[card.english] ?? 0; const before = (await lines()).length; const at = Date.now();
+      await speak({ kind: 'attempt', reply: 'none', rescue: 'failed' }, '');
+      await until('lost reply owned up to', async () => (await lines()).length > before, 25_000);
+      missed.nudgeAfterFailedRescue = Date.now() - at;
+      await until('ordinary nudge after it', async () => (await lines()).length > before + 1, 20_000);
+      const said = (await lines()).slice(before);
+      if (!said[0].includes('刚才没接上') || said[1].includes('刚才没接上')) throw new Error(`Unexpected nudges: ${JSON.stringify(said)}`);
+      if (missed.nudgeAfterFailedRescue < 10_000) throw new Error(`The nudge came after only ${missed.nudgeAfterFailedRescue} ms`);
+      if (await hero() !== card.english) throw new Error('A lost reply moved the card');
+      if (((await words()).attempts[card.english] ?? 0) - attemptsBefore !== 1) throw new Error('The attempt behind a lost reply was not saved once');
     }
     if (unheard) {
       const card = cardOf(await hero()); if (!card) throw new Error('No displayed card');

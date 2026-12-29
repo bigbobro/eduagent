@@ -25,6 +25,8 @@ export class MockRealtimeCall implements RealtimeCall {
   private utterance: MockUtterance | undefined;
   /** An utterance whose automatic reply was made to go missing; the app's own request answers it. */
   private missed: MockUtterance | undefined;
+  /** The app has told the teacher that its reply never came through; the next nudge says so. */
+  private replyLost = false;
   /** The last utterance given to speak(); the assessor judges it. Unlike `utterance` it is never consumed. */
   private heard: MockUtterance | undefined;
   private assessors = new Set<ReturnType<typeof setTimeout>>();
@@ -48,13 +50,17 @@ export class MockRealtimeCall implements RealtimeCall {
     } else if (event.type === 'response.create') {
       const metadata = event.response?.metadata ?? null;
       const heard = this.manual && metadata?.kind === 'commit' ? this.utterance ?? { kind: 'chat' as const } : metadata?.kind === 'answer' ? this.missed : undefined;
-      this.missed = undefined;
+      const lost = metadata?.kind === 'answer' && heard?.kind === 'attempt' && heard.rescue === 'failed';
+      const line = metadata?.kind === 'nudge' && this.replyLost ? '刚才没接上，你再说一次好吗？' : undefined;
+      this.missed = undefined; this.replyLost = false;
       this.utterance = undefined;
-      this.respond(metadata, heard ? this.decide(heard) : undefined);
+      if (lost) this.respondSilently('failed', metadata);
+      else this.respond(metadata, heard ? this.decide(heard) : undefined, undefined, line);
     }
     if (this.manual && event.type === 'input_audio_buffer.commit') this.emit({ type: 'input_audio_buffer.committed', item_id: `mock_item_${++this.items}` });
     if (this.manual && event.type === 'output_audio_buffer.clear' && this.playing) { this.emit({ type: 'output_audio_buffer.cleared', response_id: this.playing }); this.playing = null; }
     if (event.type === 'conversation.item.create' && JSON.stringify(event).includes('[app] Time check')) { this.wrapUp = true; this.battle = JSON.stringify(event).includes('WORD BATTLE'); }
+    if (event.type === 'conversation.item.create' && JSON.stringify(event).includes('your reply never came through')) this.replyLost = true;
     if (event.type === 'response.cancel') {
       if (this.active) this.cancel();
       else this.emit({ type: 'error', error: { code: 'response_cancel_not_active' } });
@@ -128,7 +134,7 @@ export class MockRealtimeCall implements RealtimeCall {
     later(Math.floor(this.step / 2), () => this.emit({ type: 'response.done', response: { id, status: 'completed', metadata, usage,
       output: [{ type: 'function_call', name: 'record_assessment', call_id: `mock_call_${id}`, arguments: JSON.stringify(report) }] } }));
   }
-  private respond(metadata: Record<string, string> | null, call?: { name: string; arguments: string }, playMs?: number): void {
+  private respond(metadata: Record<string, string> | null, call?: { name: string; arguments: string }, playMs?: number, line = '离线测试示范。'): void {
     if (this.active) { setTimeout(() => this.emit({ type: 'error', error: { code: 'conversation_already_has_active_response', event_id: metadata?.request } }), 0); return; }
     const id = `mock_resp_${++this.responses}`;
     const active = { id, metadata, timers: [] as ReturnType<typeof setTimeout>[] };
@@ -145,7 +151,7 @@ export class MockRealtimeCall implements RealtimeCall {
     later(this.step, () => {
       this.playing = id;
       this.emit({ type: 'output_audio_buffer.started', response_id: id });
-      this.emit({ type: 'response.output_audio_transcript.delta', response_id: id, delta: call ? '听，这是什么？' : '离线测试示范。' });
+      this.emit({ type: 'response.output_audio_transcript.delta', response_id: id, delta: call ? '听，这是什么？' : line });
     });
     later(this.step * 2, () => {
       this.active = null;
@@ -158,13 +164,13 @@ export class MockRealtimeCall implements RealtimeCall {
     });
     later(Math.max(this.step * 4, playMs ?? (this.manual ? MockRealtimeCall.MANUAL_PLAY_MS : 0)), () => { if (this.playing === id) { this.playing = null; this.emit({ type: 'output_audio_buffer.stopped', response_id: id }); } });
   }
-  /** An automatic reply the child never hears: it fails, or completes without any output. */
-  private respondSilently(fault: 'failed' | 'empty'): void {
+  /** A reply the child never hears: it fails, or completes without any output. */
+  private respondSilently(fault: 'failed' | 'empty', metadata: Record<string, string> | null = null): void {
     const id = `mock_resp_${++this.responses}`;
-    const active = { id, metadata: null, timers: [] as ReturnType<typeof setTimeout>[] };
+    const active = { id, metadata, timers: [] as ReturnType<typeof setTimeout>[] };
     this.active = active;
-    active.timers.push(setTimeout(() => this.emit({ type: 'response.created', response: { id, status: 'in_progress', metadata: null } }), 0),
-      setTimeout(() => { this.active = null; this.emit({ type: 'response.done', response: { id, status: fault === 'failed' ? 'failed' : 'completed', metadata: null, usage, output: [] } }); }, this.step));
+    active.timers.push(setTimeout(() => this.emit({ type: 'response.created', response: { id, status: 'in_progress', metadata } }), 0),
+      setTimeout(() => { this.active = null; this.emit({ type: 'response.done', response: { id, status: fault === 'failed' ? 'failed' : 'completed', metadata, usage, output: [] } }); }, this.step));
   }
   private cancel(): void {
     const active = this.active!; active.timers.forEach(clearTimeout); this.active = null;

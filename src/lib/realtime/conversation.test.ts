@@ -1895,6 +1895,60 @@ describe('missed answers', () => {
     vi.advanceTimersByTime(GRACE); expect(kinds()).toEqual(['answer']);
     vi.advanceTimersByTime(SILENCE.nudgeAfterMs); expect(kinds()).toEqual(['answer', 'nudge']);
   });
+  describe('the nudge after the app\'s own answer failed too', () => {
+    const nudges = () => sent.flatMap((e) => e.type === 'conversation.item.create' && e.item.type === 'message' ? [e.item.content[0].text as string] : [])
+      .filter((text) => /never came through|quiet for about ten seconds/.test(text)).map((text) => text.includes('never came through') ? 'missed' : 'quiet');
+    /** The child answered, the provider's reply is missing and the app's own request ends without a word. */
+    const lost = (status = 'failed') => { speech('b'); vi.advanceTimersByTime(GRACE); const metadata = rescue(); created('own', metadata); done('own', [], status, metadata); vi.advanceTimersByTime(GRACE); };
+    const silence = () => vi.advanceTimersByTime(SILENCE.nudgeAfterMs);
+    it.each(['failed', 'completed'])('says once that the answer was not caught (%s), then nudges as usual', (status) => {
+      lost(status);
+      vi.advanceTimersByTime(SILENCE.nudgeAfterMs - GRACE); expect(nudges()).toEqual([]);
+      vi.advanceTimersByTime(GRACE); expect(nudges()).toEqual(['missed']);
+      expect(creates().at(-1)!.response).toMatchObject({ tool_choice: 'none', metadata: { kind: 'nudge' } });
+      reply('n1', rescue()); silence(); expect(nudges()).toEqual(['missed', 'quiet']);
+      reply('n2', rescue()); silence(); silence(); expect(nudges()).toEqual(['missed', 'quiet']);
+    });
+    it('covers a request the provider refused', () => {
+      speech('b'); vi.advanceTimersByTime(GRACE); feed({ type: 'error', error: { code: 'server_error', event_id: creates().at(-1)!.event_id } });
+      vi.advanceTimersByTime(GRACE); silence(); expect(nudges()).toEqual(['missed']);
+    });
+    it('is said again only if nobody heard it', () => {
+      lost(); silence(); const metadata = rescue(); created('n1', metadata); done('n1', [], 'failed', metadata);
+      silence(); expect(nudges()).toEqual(['missed', 'missed']);
+    });
+    it('is not used for plain silence, an answered child or a lost tool follow-up', () => {
+      silence(); expect(nudges()).toEqual(['quiet']); reply('n', rescue());
+      speech('ok'); vi.advanceTimersByTime(GRACE); reply('own', rescue()); silence(); expect(nudges()).toEqual(['quiet', 'quiet']); reply('n2', rescue());
+      speech('tool'); created('t'); done('t', [call('show_card', { card_id: 'milk' })]);
+      for (let i = 0; i < 2; i++) { feed({ type: 'error', error: { code: 'server_error', event_id: creates().at(-1)!.event_id } }); vi.advanceTimersByTime(GRACE); }
+      silence(); expect(nudges()).toEqual(['quiet', 'quiet', 'quiet']);
+    });
+    const quiz = foodCourse.phases.reinforcement.quizzes.find((q) => q.type === 'pick-word')! as { id: string; correctCardId: string };
+    it.each<[string, () => void]>([
+      ['the screen moved to another card', () => conversation.setPresented({ kind: 'card', id: 'milk' })],
+      ['the phase changed', () => { conversation.changePhase('reinforcement'); }],
+      ['the lesson was paused and resumed', () => { conversation.setPaused(true); conversation.setPaused(false); }],
+      ['the child tapped teach-again', () => { conversation.repeat('apple'); const m = rescue(); created('x', m); done('x', [], 'failed', m); }],
+      ['the child spoke again', () => { speech('again'); reply('x'); }],
+      ['the child spoke again without a commit', () => { feed({ type: 'input_audio_buffer.speech_started', item_id: 'c' }, { type: 'input_audio_buffer.speech_stopped', item_id: 'c' }); vi.advanceTimersByTime(GRACE); }],
+      ['the reply came after all', () => reply('x')],
+      ['the reply came as text in a shared buffer', () => { created('x'); say('x', '对！'); done('x'); }],
+    ])('is forgotten once %s', (_label, change) => {
+      lost(); change(); silence(); expect(nudges()).toEqual(['quiet']);
+    });
+    it('is forgotten once the child tapped a picture', () => {
+      changePhase(session, 'reinforcement'); conversation.setPresented({ kind: 'quiz', id: quiz.id });
+      lost(); conversation.pick('tap', quiz.id, quiz.correctCardId); const m = rescue(); expect(m.kind).toBe('pick-feedback'); created('x', m); done('x', [], 'failed', m);
+      silence(); expect(nudges()).toEqual(['quiet']);
+    });
+    it('is taken back when a late provider reply wins the race against it', () => {
+      lost(); silence(); const request = creates().at(-1)!;
+      created('auto'); feed({ type: 'error', error: { code: 'conversation_already_has_active_response', event_id: request.event_id } });
+      feed({ type: 'output_audio_buffer.started', response_id: 'auto' }); say('auto', '对！'); done('auto'); feed({ type: 'output_audio_buffer.stopped', response_id: 'auto' });
+      expect(nudges()).toEqual(['missed']); silence(); expect(nudges()).toEqual(['missed', 'quiet']);
+    });
+  });
   it('does not retry when the account has no quota', () => {
     speech('b'); created('r');
     feed({ type: 'response.done', response: { id: 'r', status: 'failed', status_details: { error: { code: 'insufficient_quota' } } } });
