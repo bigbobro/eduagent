@@ -2,6 +2,7 @@
 import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { saveCurrentLearnerId } from '@/lib/current-learner';
+import { openNewLearner } from '@/lib/open-new-learner';
 export function DesktopEvents() {
   const router = useRouter();
   useEffect(() => {
@@ -15,7 +16,7 @@ export function DesktopEvents() {
       if (command === 'nav:courses') router.push('/');
       else if (command === 'nav:records') router.push('/records');
       else if (command === 'nav:settings') router.push('/settings');
-      else if (command === 'learner:new') router.push('/settings#learner-name');
+      else if (command === 'learner:new') openNewLearner(router);
       else if (command.startsWith('learner:')) { saveCurrentLearnerId(command.slice(8)); router.push('/'); }
     });
     return () => { document.removeEventListener('contextmenu', context); document.removeEventListener('dragstart', drag); unsubscribe?.(); };

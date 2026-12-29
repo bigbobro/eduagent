@@ -594,7 +594,8 @@ DATABASE_PATH="$work/lesson.db" pnpm exec tsx scripts/lesson-report-data.ts
 | --- | --- |
 | 首页自动判断，前两步已满足或跳过，档案可读且尚未跳过建档 | `/onboarding?step=3` |
 | 跳过建档后在首页点「添加第一个孩子」 | 清除 `eduagent:onboarding-skip-child`，返回 `/onboarding?step=3` |
-| 学习记录空态、顶栏孩子菜单或原生菜单新增 | `/settings#learner-name` |
+| 学习记录空态点「添加第一个孩子」 | 与首页相同：清除跳过标记，进入 `/onboarding?step=3`，建档或跳过后都回首页 |
+| 顶栏孩子菜单或原生菜单新增（有无档案都一样） | `/settings#learner-name`，由 `src/lib/open-new-learner.ts` 处理。已在 `/settings` 时用 `history.pushState` 改地址并派发 `hashchange` 切换分区，光标落在名字框；同页 `router.push` 不触发 `hashchange`，直接写 `location.hash` 会让之后的后退失效 |
 
 档案读取失败与列表为空分别处理。跳过引导只影响当前 origin 的进入判断，开课仍要有有效档案、麦克风权限和所选模式配置。
 
@@ -680,7 +681,7 @@ G 设计令牌与原 CC 令牌共存；中文与界面标题使用系统字体�
 
 `/settings` 仍在主外壳内，左侧 232px 分区为「AI 老师」「Realtime」「语音」「麦克风」「孩子」「关于」，右侧内容最宽 760px。页内不再放「回首页」和「设置」大标题。凭据表单、打码、空值保留、Web 只读、`POST /api/settings` 与退出码 75 的语义不变。连接测试结果按 AI 老师 / 听写 / 发音 显示「未测试」「正常」或失败原因，不回显 Key。ASR/TTS Resource ID 和音色收在「高级」里。删除孩子仍是页内输入名字确认，不用浏览器 `confirm()`。
 
-`/onboarding` 是主外壳之外的全窗口三步引导，自带 52px 标题栏。第 1 步配置原有课堂的模型渠道和豆包语音，支持新版 API Key 与旧版 App ID / Access Key。Realtime 凭据在设置里单独填写。第 2 步的按住说话说明仅适用于原有课堂。引导中的保存会在 POST 之前写 `eduagent:onboarding-resume=2`，失败则清掉；Electron 重启后仍 `loadURL` 到 `/`，首页读到标记后进入第 2 步。第 2 步复用 `MicSection` 的试录和音量条。第 3 步标题是「建第一个孩子档案」。每步都可以「以后再说」。`VOICE_MOCK=true` 或任一模式已配置时第 1 步视为完成。首页在未配置、麦克风尚未询问、或没有孩子档案时分别进入对应步骤；设置读取失败则直接显示首页。旧 `/microphone` 路由已删除。孩子选择器底部不再放「设置」，空档案标题为「还没有孩子档案」。原生菜单「新建孩子档案」仍打开 `/settings#learner-name`。preload 没有新增方法。
+`/onboarding` 是主外壳之外的全窗口三步引导，自带 52px 标题栏。第 1 步配置原有课堂的模型渠道和豆包语音，支持新版 API Key 与旧版 App ID / Access Key。Realtime 凭据在设置里单独填写。第 2 步只说明麦克风用途，麦克风卡片分别写明两种课堂何时收音、声音发到哪里，具体怎么说话由课前预告页按模式提示（见 §18 配置）。引导中的保存会在 POST 之前写 `eduagent:onboarding-resume=2`，失败则清掉；Electron 重启后仍 `loadURL` 到 `/`，首页读到标记后进入第 2 步。第 2 步复用 `MicSection` 的试录和音量条。第 3 步标题是「建第一个孩子档案」。每步都可以「以后再说」。`VOICE_MOCK=true` 或任一模式已配置时第 1 步视为完成。首页在未配置、麦克风尚未询问、或没有孩子档案时分别进入对应步骤；设置读取失败则直接显示首页。旧 `/microphone` 路由已删除。孩子选择器底部不再放「设置」，空档案标题为「还没有孩子档案」。原生菜单「新建孩子档案」仍打开 `/settings#learner-name`。preload 没有新增方法。
 
 ---
 
@@ -882,7 +883,7 @@ v6 additive migration为lesson_logs增加lesson_mode，旧行默认legacy。真�
 
 `/api/realtime` 严格校验 loopback Origin 和孩子／会话归属；请求体限 100KB（SDP ≤ 64KB），同一课堂只允许一次 connect。提供方 calls 请求 15 秒、sideband 握手 10 秒、hangup 10 秒。`VOICE_MOCK=true` 时 `transport='mock'`：不建 WebRTC，`realtime/mock.ts` 以与真实 sideband 相同的事件形状驱动同一 NaturalConversation，并由 `mock-speech` 动作（仅 mock 可用）模拟孩子说话；其固定判对只用于联调，不是模型质量证据。
 
-配置：旧模式isConfigured保留；Realtime只看OPENAI_API_KEY。入门门槛任一模式就绪即可，开课时分别检查实际模式。App配置写入独立openaiApiKey/realtimeModel，空值或打码保留密钥，重启加载；模式偏好localStorage（`eduagent.classroomMode`）不触发重启；课前页工具栏下方用与主导航同款的分段控件（`role=radiogroup`）选择，开课后只显示当前模式。设置连接测试（`connection.ts`）建立真实会话并session.update，不生成回应。日志仅记录动作、标识和安全错误码，不记音频、凭据、转写或完整提供方错误正文。
+配置：旧模式isConfigured保留；Realtime只看OPENAI_API_KEY。入门门槛任一模式就绪即可，开课时分别检查实际模式。App配置写入独立openaiApiKey/realtimeModel，空值或打码保留密钥，重启加载；模式偏好localStorage（`eduagent.classroomMode`）不触发重启；课前页工具栏下方用与主导航同款的分段控件（`role=radiogroup`）选择，旁边一行操作说明随模式和外放开关（`eduagent.speakerMode`）变化，开课后只显示当前模式。没有保存过模式时，预告页读 `GET /api/settings`：只有 Realtime 配置好才默认选 Realtime，其他情况和读取失败都用原有课堂；这个默认值不写入 localStorage。模式确定前「我们开始吧」不可点，期间手动选择的模式优先。设置连接测试（`connection.ts`）建立真实会话并session.update，不生成回应。日志仅记录动作、标识和安全错误码，不记音频、凭据、转写或完整提供方错误正文。
 
 自动化入口：`realtime-browser-smoke.ts`。`--sitting` 需要服务端以 `REALTIME_TEST_SITTING_MS=<收尾ms>,<告别ms>` 启动（mock 用 `8000,14000`；该变量对调用方自建的真实测试服务器同样生效，打包 App 不设置）：mock 在收尾消息后用作答触发 `show_card` 进入战斗,再一次回忆断言打中,随后用 chat 调用 `end_sitting`（走工具路径；告别点路径由单测覆盖），第一次课结束，断言通话结束、结束页显示“进度已保存，下次继续”、麦克风释放、课程未完成，然后重新进入同一课程从断点续上并跑完整课。`--mock --full` 在真实 Chrome 页面（或 `--electron-dev` 开发壳）跑整课：按请求切卡、逐词作答、选词、跟读、完成、通话结束与单轨道释放。加 `--fresh` 时带 `?fresh=1` 进课（首页“从头复习”入口），断言 start 请求带 `fresh: true`、开课后 URL 去掉该参数且页面没有自行发出 `end`。`--live` 用真实 Realtime：麦克风轨道替换为 `MediaStreamTrackGenerator`，按需写入合成语音 PCM，验证老师说话时插话切卡且被打断卡不计尝试、真实作答保存、"慢一点"不计尝试、打断长回复（提供方自动打断，字幕标“…”）；`--live --full --resume-short --db <临时库>` 先用 `realtime-seed-checkpoint.ts` 写入只剩两词和两题的断点，再跑真实短整课到 completed。自动化 Chrome 加 `--disable-audio-output`（部分主机的真实输出设备会让 AudioContext 时钟停走）。合成成人音频与 fake media 不替代儿童真实发音、实体回声或扬声器体验验收。
 

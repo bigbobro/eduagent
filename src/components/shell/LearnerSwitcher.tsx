@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { Check, ChevronDown, Plus, UserRound } from 'lucide-react';
 import { loadLearners, selectedLearner, saveCurrentLearnerId, type LearnerProfile } from '@/lib/current-learner';
+import { openNewLearner } from '@/lib/open-new-learner';
 export function LearnerSwitcher() {
   const [learners, setLearners] = useState<LearnerProfile[]>([]);
   const [current, setCurrent] = useState<LearnerProfile>();
@@ -40,7 +41,7 @@ export function LearnerSwitcher() {
     {open && <div className="ui-glass shell-learner-menu" role="menu" aria-label="孩子档案">
       {error && <p role="alert">暂时读不到孩子档案</p>}
       {learners.map((learner) => <button key={learner.id} role="menuitemradio" aria-checked={current?.id === learner.id} onClick={() => { saveCurrentLearnerId(learner.id); setCurrent(learner); close(); }}><span>{learner.name}</span>{current?.id === learner.id && <Check size={16} aria-hidden="true" />}</button>)}
-      <button role="menuitem" onClick={() => { close(); router.push('/settings#learner-name'); }}><Plus size={16} aria-hidden="true" />新建孩子档案</button>
+      <button role="menuitem" onClick={() => { close(); openNewLearner(router); }}><Plus size={16} aria-hidden="true" />新建孩子档案</button>
     </div>}
   </div>;
 }

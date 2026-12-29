@@ -1,9 +1,16 @@
 import '@testing-library/jest-dom/vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SettingsClient } from './SettingsClient';
+import { DesktopEvents } from '@/components/shell/DesktopEvents';
+import { LearnerSwitcher } from '@/components/shell/LearnerSwitcher';
+import type { MenuCommand } from '@/lib/audio/microphone';
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
+// Like the real router: a push within the same page rewrites the URL without firing hashchange.
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/settings',
+  useRouter: () => ({ push: (url: string) => window.history.pushState(null, '', url), replace: vi.fn() }),
+}));
 vi.mock('@/lib/audio/microphone', () => ({ getMicStatus: async () => 'granted', requestMic: async () => 'granted' }));
 
 const channel = {
@@ -31,6 +38,30 @@ beforeEach(() => {
 });
 
 describe('SettingsClient', () => {
+  it.each(['toolbar', 'native menu'])('opens the child section from another section via the %s', async (entry) => {
+    window.history.replaceState(null, '', '/settings#mic');
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => String(input) === '/api/learners' ? json([]) : json({ mode: 'app', configured: true, values }));
+    let menu: (command: MenuCommand) => void = () => {};
+    window.eduagentDesktop = {
+      onMenuCommand: (callback) => { menu = callback; return () => {}; },
+      getMicStatus: async () => 'granted', requestMic: async () => 'granted', getAppInfo: async () => ({ version: '0' }), openMicSettings: async () => {}, openLogsFolder: async () => {},
+    };
+    try {
+      render(<><DesktopEvents /><LearnerSwitcher /><SettingsClient /></>);
+      await screen.findByTestId('mic-status');
+      if (entry === 'toolbar') {
+        fireEvent.click(screen.getByRole('button', { name: /切换孩子/ }));
+        fireEvent.click(screen.getByRole('menuitem', { name: '新建孩子档案' }));
+      } else act(() => menu('learner:new'));
+      expect(await screen.findByRole('heading', { name: '孩子档案' })).toBeTruthy();
+      expect(screen.getByLabelText('孩子名字')).toHaveFocus();
+      // Asking again while the section is already open brings the cursor back.
+      screen.getByLabelText('孩子名字').blur();
+      act(() => menu('learner:new'));
+      expect(screen.getByLabelText('孩子名字')).toHaveFocus();
+    } finally { delete window.eduagentDesktop; }
+  });
+
   it('web mode is read-only and points at .env.local', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation((input) => String(input) === '/api/learners' ? json([]) : json({ mode: 'web', configured: true, values }));
     render(<SettingsClient />);
